@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import os
+import sys
+import types
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlencode
 
 from bot.bot_api import btn_cb, btn_webapp, strip_button_styles
@@ -221,6 +225,121 @@ class TestCoreLogic(unittest.TestCase):
         self.assertTrue(_looks_like_quota_exhausted("HTTP 402: Credits exhausted"))
         self.assertTrue(_looks_like_quota_exhausted("HTTP 429: Monthly limit reached"))
         self.assertFalse(_looks_like_quota_exhausted("Invalid TeraBox URL"))
+
+    def test_new_user_admin_notification_and_settings_toggle(self) -> None:
+        fake_pymongo = types.ModuleType("pymongo")
+        fake_pymongo.AsyncMongoClient = MagicMock()
+        fake_pymongo.ReturnDocument = SimpleNamespace(BEFORE="before", AFTER="after")
+
+        fake_telethon = types.ModuleType("telethon")
+        fake_telethon.__path__ = []
+        fake_telethon.events = MagicMock()
+        fake_errors = types.ModuleType("telethon.errors")
+        fake_errors.ChatAdminRequiredError = Exception
+        fake_errors.UserNotParticipantError = Exception
+        fake_tl = types.ModuleType("telethon.tl")
+        fake_tl.__path__ = []
+        fake_tl_types = types.ModuleType("telethon.tl.types")
+        fake_tl_types.DocumentAttributeVideo = MagicMock()
+        fake_tl_funcs = types.ModuleType("telethon.tl.functions")
+        fake_tl_funcs.__path__ = []
+        fake_tl_channels = types.ModuleType("telethon.tl.functions.channels")
+        fake_tl_channels.GetParticipantRequest = MagicMock()
+        fake_tl_messages = types.ModuleType("telethon.tl.functions.messages")
+        fake_tl_messages.ExportChatInviteRequest = MagicMock()
+
+        with patch.dict(
+            sys.modules,
+            {
+                "pymongo": fake_pymongo,
+                "telethon": fake_telethon,
+                "telethon.errors": fake_errors,
+                "telethon.tl": fake_tl,
+                "telethon.tl.types": fake_tl_types,
+                "telethon.tl.functions": fake_tl_funcs,
+                "telethon.tl.functions.channels": fake_tl_channels,
+                "telethon.tl.functions.messages": fake_tl_messages,
+            },
+        ):
+            from bot.database import BotSettings, UserRecord
+            from bot.handlers_admin import _format_user_info_text, _render_settings_view
+            from bot.handlers_user import _notify_admins_new_user
+
+            settings_on = BotSettings(
+                upi_id="",
+                upi_name="TeraBox Premium",
+                premium_price_inr=50,
+                premium_days=30,
+                free_daily_limit=5,
+                free_max_file_size_mb=500,
+                premium_max_file_size_mb=2000,
+                force_join_channels=[],
+                file_caption="{file_name}",
+                auto_delete_seconds=0,
+                welcome_text="",
+                support_url="",
+                maintenance_mode=False,
+                notify_new_users=True,
+            )
+            s_text, s_buttons = _render_settings_view(settings_on)
+            self.assertIn("New User Alert", s_text)
+            self.assertIn("🟢 ON", s_text)
+            cb_ids = [b.get("callback_data") for row in s_buttons for b in row]
+            self.assertIn("adm:toggle_new_user", cb_ids)
+
+            user = UserRecord(
+                user_id=987654,
+                username="rahul_dev",
+                first_name="Rahul",
+                is_banned=False,
+                is_premium=False,
+                premium_until=None,
+                daily_count=0,
+                last_reset_date="2026-12-12",
+                total_downloads=0,
+                total_bytes=0,
+            )
+            info_text = _format_user_info_text(user)
+            self.assertIn("987654", info_text)
+            self.assertIn("@rahul_dev", info_text)
+
+            sent_calls: list[tuple[int, str]] = []
+
+            async def fake_send(chat_id: int, text: str, buttons=None) -> None:
+                sent_calls.append((chat_id, text))
+
+            fake_state = SimpleNamespace(
+                config=SimpleNamespace(admin_ids=frozenset({111, 222})),
+                db=SimpleNamespace(count_users=AsyncMock(return_value=42)),
+                bot_api=SimpleNamespace(send_message=AsyncMock(side_effect=fake_send)),
+            )
+
+            asyncio.run(
+                _notify_admins_new_user(
+                    fake_state,
+                    user,
+                    settings_on,
+                    full_name="Rahul Sharma",
+                    start_arg="vid_abc123",
+                )
+            )
+            self.assertEqual({cid for cid, _ in sent_calls}, {111, 222})
+            self.assertIn("Rahul Sharma", sent_calls[0][1])
+            self.assertIn("@rahul_dev", sent_calls[0][1])
+            self.assertIn("vid_abc123", sent_calls[0][1])
+            self.assertIn("42", sent_calls[0][1])
+
+            sent_calls.clear()
+            settings_off = BotSettings(**{**settings_on.__dict__, "notify_new_users": False})
+            asyncio.run(
+                _notify_admins_new_user(
+                    fake_state,
+                    user,
+                    settings_off,
+                    full_name="Rahul Sharma",
+                )
+            )
+            self.assertEqual(sent_calls, [])
 
 
 if __name__ == "__main__":

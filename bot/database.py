@@ -70,6 +70,7 @@ class BotSettings:
     log_channel_id: str = ""
     stream_cache_minutes: int = 60
     auto_rotate_keys: bool = True
+    notify_new_users: bool = True
 
     @property
     def free_max_file_size_bytes(self) -> int:
@@ -228,6 +229,7 @@ class Database:
                     "log_channel_id": default_log_channel_id,
                     "stream_cache_minutes": 60,
                     "auto_rotate_keys": True,
+                    "notify_new_users": True,
                 }
             },
             upsert=True,
@@ -284,6 +286,7 @@ class Database:
             log_channel_id=str(doc.get("log_channel_id") or ""),
             stream_cache_minutes=max(0, int(doc.get("stream_cache_minutes", 60))),
             auto_rotate_keys=bool(doc.get("auto_rotate_keys", True)),
+            notify_new_users=bool(doc.get("notify_new_users", True)),
         )
 
     async def update_settings(self, **fields: Any) -> BotSettings:
@@ -344,12 +347,13 @@ class Database:
             )
         return self._doc_to_user(doc)
 
-    async def upsert_user(
+    async def upsert_user_with_status(
         self,
         user_id: int,
         username: str | None = None,
         first_name: str | None = None,
-    ) -> UserRecord:
+    ) -> tuple[UserRecord, bool]:
+        """Upsert a user atomically and return `(UserRecord, is_new_user)`."""
         now = _utc_now()
         today = now.strftime("%Y-%m-%d")
         set_fields: dict[str, Any] = {"updated_at": now}
@@ -358,7 +362,7 @@ class Database:
         if first_name is not None:
             set_fields["first_name"] = first_name
 
-        doc = await self.db.users.find_one_and_update(
+        before = await self.db.users.find_one_and_update(
             {"_id": user_id},
             {
                 "$set": set_fields,
@@ -377,9 +381,24 @@ class Database:
                 },
             },
             upsert=True,
-            return_document=ReturnDocument.AFTER,
+            return_document=ReturnDocument.BEFORE,
         )
-        return await self._refresh_user_doc(doc)
+        doc = await self.db.users.find_one({"_id": user_id})
+        return await self._refresh_user_doc(doc), (before is None)
+
+    async def upsert_user(
+        self,
+        user_id: int,
+        username: str | None = None,
+        first_name: str | None = None,
+    ) -> UserRecord:
+        user, _ = await self.upsert_user_with_status(
+            user_id, username=username, first_name=first_name
+        )
+        return user
+
+    async def count_users(self) -> int:
+        return int(await self.db.users.count_documents({}))
 
     async def get_user(self, user_id: int) -> UserRecord | None:
         doc = await self.db.users.find_one({"_id": user_id})

@@ -778,6 +778,56 @@ async def _process_single_file(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+async def _notify_admins_new_user(
+    state: AppState,
+    user: UserRecord,
+    settings: BotSettings,
+    *,
+    full_name: str = "",
+    start_arg: str = "",
+) -> None:
+    """Send a first-time user alert to all configured admins."""
+    if not settings.notify_new_users or not state.config.admin_ids:
+        return
+    try:
+        total_users = await state.db.count_users()
+    except Exception:
+        total_users = 0
+
+    display_name = full_name or user.first_name or "User"
+    username_line = f"@{escape(user.username)}" if user.username else "<i>None</i>"
+    param_line = f"\n🔖 <b>Start Param:</b> <code>{escape(start_arg)}</code>" if start_arg else ""
+    total_line = f"\n👥 <b>Total Users:</b> <b>{total_users}</b>" if total_users > 0 else ""
+
+    text = (
+        f"🆕 <b>{small_caps('New User Started Bot!')}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 <b>Name:</b> <a href=\"tg://user?id={user.user_id}\">{escape(display_name)}</a>\n"
+        f"🔗 <b>Username:</b> {username_line}\n"
+        f"🆔 <b>User ID:</b> <code>{user.user_id}</code>"
+        f"{param_line}{total_line}"
+    )
+    buttons = [
+        [
+            btn_cb("👤 User Info", f"adm:uinfo:{user.user_id}", style="primary"),
+            btn_cb("⚙️ Alert Settings", "adm:settings"),
+        ]
+    ]
+
+    async def _send_one(admin_id: int) -> None:
+        try:
+            await state.bot_api.send_message(admin_id, text, buttons=buttons)
+        except Exception as exc:
+            logger.warning(
+                "Failed to notify admin %s about new user %s: %s",
+                admin_id,
+                user.user_id,
+                exc,
+            )
+
+    await asyncio.gather(*(_send_one(aid) for aid in state.config.admin_ids))
+
+
 def register_user_handlers(client: Any, state: AppState) -> None:
     """Register user commands, profile/language, QR payment, previews & downloads."""
 
@@ -799,19 +849,31 @@ def register_user_handlers(client: Any, state: AppState) -> None:
         logger.info("Command /start from sender_id=%s", event.sender_id)
         start_arg = (event.pattern_match.group(1) or "").strip()
         sender = await event.get_sender()
-        user = await state.db.upsert_user(
+        first_name = getattr(sender, "first_name", None)
+        last_name = getattr(sender, "last_name", None)
+        full_name = " ".join(p for p in (first_name, last_name) if p).strip()
+        user, is_new = await state.db.upsert_user_with_status(
             event.sender_id,
             username=getattr(sender, "username", None),
-            first_name=getattr(sender, "first_name", None),
+            first_name=first_name,
         )
         lang = user.language
+        settings = await state.db.get_settings()
+        if is_new and settings.notify_new_users:
+            await _notify_admins_new_user(
+                state,
+                user,
+                settings,
+                full_name=full_name,
+                start_arg=start_arg,
+            )
+
         if user.is_banned:
             await state.bot_api.send_message(
                 event.chat_id, t(lang, "banned"), reply_to_message_id=event.id
             )
             return
 
-        settings = await state.db.get_settings()
         if settings.maintenance_mode and event.sender_id not in state.config.admin_ids:
             await state.bot_api.send_message(
                 event.chat_id, t(lang, "maintenance"), reply_to_message_id=event.id

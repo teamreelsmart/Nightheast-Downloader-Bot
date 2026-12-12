@@ -11,7 +11,13 @@ from typing import Any
 from telethon import events
 
 from bot.bot_api import btn_cb
-from bot.database import DEFAULT_FILE_CAPTION, ApiKeyRecord, BotSettings, mask_api_key
+from bot.database import (
+    DEFAULT_FILE_CAPTION,
+    ApiKeyRecord,
+    BotSettings,
+    UserRecord,
+    mask_api_key,
+)
 from bot.fonts import small_caps
 from bot.progress import format_bytes
 from bot.state import AdminPrompt, AppState
@@ -170,6 +176,7 @@ def _render_settings_view(
     )
     upi_str = settings.upi_id or "Not Set"
     maint_str = "🔴 ON" if settings.maintenance_mode else "🟢 OFF"
+    new_usr_str = "🟢 ON" if settings.notify_new_users else "⚫ OFF"
     ads_str = (
         f"🟢 ON (Zone: {settings.monetag_zone_id or 'Unset'} | {settings.monetag_format})"
         if settings.ads_enabled
@@ -187,6 +194,7 @@ def _render_settings_view(
         f"⏱ <b>Stream Cache:</b> {settings.stream_cache_minutes} min "
         f"({'Always API' if settings.stream_cache_minutes == 0 else 'Smart Cache'})\n"
         f"🗂 <b>Archive Channel:</b> <code>{escape(settings.log_channel_id or 'Not Set')}</code>\n"
+        f"🔔 <b>New User Alert:</b> {new_usr_str}\n"
         f"⏳ <b>Chat Auto-Delete:</b> {auto_del_str}\n"
         f"📢 <b>Force Join:</b> <code>{escape(fj_str)}</code>\n"
         f"🆘 <b>Support URL:</b> {escape(settings.support_url or 'Not Set')}\n"
@@ -218,6 +226,13 @@ def _render_settings_view(
         [
             btn_cb("🆘 Support Link", "adm:set_support"),
             btn_cb(
+                f"🔔 New User Alert: {'ON' if settings.notify_new_users else 'OFF'}",
+                "adm:toggle_new_user",
+                style="success" if settings.notify_new_users else "danger",
+            ),
+        ],
+        [
+            btn_cb(
                 f"🛠 Maintenance: {'ON' if settings.maintenance_mode else 'OFF'}",
                 "adm:toggle_maint",
                 style="danger" if settings.maintenance_mode else "success",
@@ -226,6 +241,27 @@ def _render_settings_view(
         [btn_cb("⬅️ Back", "adm:home")],
     ]
     return text, buttons
+
+
+def _format_user_info_text(user: UserRecord) -> str:
+    """Format detailed admin user info HTML block."""
+    plan = "💎 Premium" if user.is_premium else "🆓 Free"
+    expiry = (
+        user.premium_until.strftime("%Y-%m-%d")
+        if user.premium_until
+        else ("Lifetime" if user.is_premium else "N/A")
+    )
+    return (
+        f"👤 <b>{small_caps('User Info')}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 <b>ID:</b> <code>{user.user_id}</code>\n"
+        f"📛 <b>Name:</b> {escape(user.first_name or '-')}\n"
+        f"🔗 <b>Username:</b> @{escape(user.username) if user.username else '-'}\n"
+        f"🌐 <b>Language:</b> {escape(user.language)}\n"
+        f"💠 <b>Plan:</b> {plan} ({expiry})\n"
+        f"🚫 <b>Banned:</b> {'Yes' if user.is_banned else 'No'}\n"
+        f"📥 <b>Today:</b> {user.daily_count} | <b>Total:</b> {user.total_downloads} ({format_bytes(user.total_bytes)})"
+    )
 
 
 def _render_cache_view(
@@ -576,22 +612,9 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
             )
             raise events.StopPropagation
 
-        plan = "💎 Premium" if user.is_premium else "🆓 Free"
-        expiry = (
-            user.premium_until.strftime("%Y-%m-%d")
-            if user.premium_until
-            else ("Lifetime" if user.is_premium else "N/A")
-        )
         await state.bot_api.send_message(
             event.chat_id,
-            f"👤 <b>{small_caps('User Info')}</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            f"🆔 <b>ID:</b> <code>{user.user_id}</code>\n"
-            f"📛 <b>Name:</b> {escape(user.first_name or '-')}\n"
-            f"🔗 <b>Username:</b> @{escape(user.username) if user.username else '-'}\n"
-            f"💠 <b>Plan:</b> {plan} ({expiry})\n"
-            f"🚫 <b>Banned:</b> {'Yes' if user.is_banned else 'No'}\n"
-            f"📥 <b>Today:</b> {user.daily_count} | <b>Total:</b> {user.total_downloads} ({format_bytes(user.total_bytes)})",
+            _format_user_info_text(user),
             reply_to_message_id=event.id,
         )
         raise events.StopPropagation
@@ -1059,6 +1082,38 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
                 "Example: <code>1 | 5</code>",
                 message_id=msg_id,
                 buttons=[[btn_cb("❌ Cancel", "adm:set_ads", style="danger")]],
+            )
+            await event.answer()
+            return
+
+        if data == "adm:toggle_new_user":
+            cur = await state.db.get_settings()
+            settings = await state.db.update_settings(
+                notify_new_users=not cur.notify_new_users
+            )
+            text, buttons = _render_settings_view(settings)
+            await state.bot_api.edit_or_send(
+                chat_id, text, message_id=msg_id, buttons=buttons
+            )
+            await event.answer(
+                f"New User Alert {'ON' if settings.notify_new_users else 'OFF'}"
+            )
+            return
+
+        if data.startswith("adm:uinfo:"):
+            uid_str = data.split(":", maxsplit=2)[2]
+            if not uid_str.lstrip("-").isdigit():
+                await event.answer("Invalid user ID.", alert=True)
+                return
+            target = await state.db.get_user(int(uid_str))
+            if target is None:
+                await event.answer("User database me nahi mila.", alert=True)
+                return
+            await state.bot_api.edit_or_send(
+                chat_id,
+                _format_user_info_text(target),
+                message_id=msg_id,
+                buttons=[[btn_cb("🛠 Admin Panel", "adm:home", style="primary")]],
             )
             await event.answer()
             return
