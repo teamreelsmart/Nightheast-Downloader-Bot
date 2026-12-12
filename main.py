@@ -15,7 +15,7 @@ from bot.bot_api import BotApiClient
 from bot.config import load_config
 from bot.database import Database
 from bot.handlers_admin import register_admin_handlers
-from bot.handlers_user import register_user_handlers
+from bot.handlers_user import register_user_handlers, run_premium_expiry_check
 from bot.state import AppState
 from bot.webapp import WebAppServer
 
@@ -31,6 +31,27 @@ def _cleanup_stale_downloads(download_dir) -> None:
             entry.unlink(missing_ok=True)
 
 
+async def _premium_expiry_monitor_loop(
+    state: AppState, logger: logging.Logger, interval_seconds: int = 3600
+) -> None:
+    """Periodically check for expiring/expired premium plans and notify users."""
+    await asyncio.sleep(15)
+    while True:
+        try:
+            reminded, expired = await run_premium_expiry_check(state)
+            if reminded or expired:
+                logger.info(
+                    "Premium monitor pass: reminded=%s, expired=%s",
+                    reminded,
+                    expired,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Premium expiry monitor error: %s", exc)
+        await asyncio.sleep(interval_seconds)
+
+
 async def _run_telethon_loop(
     config,
     db: Database,
@@ -43,6 +64,7 @@ async def _run_telethon_loop(
 
     while True:
         client: TelegramClient | None = None
+        monitor_task: asyncio.Task[None] | None = None
         try:
             session_str = await db.get_telethon_session()
             logger.info(
@@ -84,6 +106,9 @@ async def _run_telethon_loop(
             except Exception as exc:
                 logger.debug("catch_up skipped/partial: %s", exc)
 
+            monitor_task = asyncio.create_task(
+                _premium_expiry_monitor_loop(state, logger)
+            )
             await client.run_until_disconnected()
             webapp.bot_connected = False
             logger.warning("Telethon disconnected; reconnecting in 5s...")
@@ -104,6 +129,12 @@ async def _run_telethon_loop(
             logger.exception("Telethon client error; retrying in 10s: %s", exc)
             await asyncio.sleep(10)
         finally:
+            if monitor_task is not None and not monitor_task.done():
+                monitor_task.cancel()
+                try:
+                    await monitor_task
+                except asyncio.CancelledError:
+                    pass
             if client is not None and client.is_connected():
                 try:
                     await client.disconnect()

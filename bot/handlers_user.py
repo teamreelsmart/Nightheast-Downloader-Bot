@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from html import escape
 import logging
+import math
 from pathlib import Path
 import shutil
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 from telethon import events
 from telethon.tl.types import DocumentAttributeVideo
+
+try:
+    from telethon.utils import pack_bot_file_id
+except Exception:  # pragma: no cover
+    pack_bot_file_id = None
 
 from bot.bot_api import btn_cb, btn_url, btn_webapp
 from bot.database import BotSettings, UserRecord
@@ -81,6 +89,31 @@ async def _schedule_telegram_delete(
         pass
 
 
+def _video_special_link(bot_username: str, video_id: str) -> str:
+    clean_bot = (bot_username or "").lstrip("@").strip()
+    if not clean_bot or not video_id:
+        return ""
+    return f"https://t.me/{clean_bot}?start=vid_{video_id}"
+
+
+def _video_telegram_share_url(special_link: str, title: str) -> str:
+    if not special_link:
+        return ""
+    msg = f"🎬 Watch / Download: {title}"
+    return (
+        f"https://t.me/share/url?url={quote(special_link, safe='')}"
+        f"&text={quote(msg, safe='')}"
+    )
+
+
+def _file_share_buttons(
+    lang: str, bot_username: str, video_id: str
+) -> list[list[dict[str, Any]]] | None:
+    if not bot_username or not video_id:
+        return None
+    return [[btn_cb(t(lang, "btn_share_video"), f"shr:{video_id}", style="primary")]]
+
+
 def _build_home_view(
     settings: BotSettings, user: UserRecord, public_base_url: str = ""
 ) -> tuple[str, list[list[dict[str, Any]]]]:
@@ -116,7 +149,10 @@ def _build_home_view(
             btn_cb(t(lang, "btn_profile"), "usr:profile", style="primary"),
         ]
     ]
-    second_row: list[dict[str, Any]] = [btn_cb(t(lang, "btn_help"), "usr:help")]
+    second_row: list[dict[str, Any]] = [
+        btn_cb(t(lang, "btn_history"), "usr:history:1"),
+        btn_cb(t(lang, "btn_help"), "usr:help"),
+    ]
     if public_base_url.startswith("https://"):
         second_row.append(
             btn_webapp(t(lang, "btn_miniapp"), f"{public_base_url}/miniapp", style="primary")
@@ -178,7 +214,10 @@ def _build_profile_view(
                 style="primary",
             ),
         ],
-        [btn_cb(t(lang, "btn_back"), "usr:home")],
+        [
+            btn_cb(t(lang, "btn_history"), "usr:history:1", style="primary"),
+            btn_cb(t(lang, "btn_back"), "usr:home"),
+        ],
     ]
     return text, buttons
 
@@ -493,6 +532,11 @@ async def _send_file_preview(
 
     if action_row:
         buttons.append(action_row)
+    is_vid = tb_file.file_type == "video" or is_video_file(Path(tb_file.name), tb_file.file_type)
+    if video_id and state.bot_username and is_vid:
+        buttons.append(
+            [btn_cb(t(lang, "btn_share_video"), f"shr:{video_id}", style="primary")]
+        )
     if show_back_to_folder:
         buttons.append([btn_cb(t(lang, "btn_back_folder"), f"dl:page:{token}:0")])
 
@@ -517,44 +561,129 @@ async def _send_file_preview(
 
 
 def _build_batch_view(
-    lang: str, token: str, batch: PendingBatch, page: int = 0
+    settings: BotSettings,
+    user: UserRecord,
+    token: str,
+    batch: PendingBatch,
+    *,
+    public_base_url: str = "",
+    page: int = 0,
 ) -> tuple[str, list[list[dict[str, Any]]]]:
+    lang = user.language
     total = len(batch.files)
     total_pages = max(1, (total + FILES_PER_PAGE - 1) // FILES_PER_PAGE)
     page = max(0, min(page, total_pages - 1))
     start = page * FILES_PER_PAGE
     end = min(total, start + FILES_PER_PAGE)
 
+    selected_count = len(batch.selected)
+    daily_limit, _ = _plan_limits(settings, user)
+    if user.is_premium or daily_limit is None:
+        credits_str = "♾ Unlimited"
+        shortfall = 0
+    else:
+        remaining = max(0, daily_limit - user.daily_count)
+        credits_str = str(remaining)
+        shortfall = max(0, selected_count - remaining)
+
     lines = [
         f"📁 <b>{small_caps(t(lang, 'folder_title'))} ({total} files)</b>",
-        f"{t(lang, 'folder_hint')}\n",
-    ]
-    buttons: list[list[dict[str, Any]]] = [
-        [
-            btn_cb(
-                t(lang, "btn_download_all", count=total),
-                f"dl:all:{token}",
-                style="success",
-            )
-        ]
+        t(
+            lang,
+            "batch_credit_line",
+            credits=credits_str,
+            selected=selected_count,
+            total=total,
+        ),
+        f"{t(lang, 'folder_hint')}",
     ]
 
-    for idx in range(start, end):
-        item = batch.files[idx]
-        size_label = item.size_formatted or format_bytes(item.size)
-        extra = f" | {item.quality}" if item.quality else ""
-        lines.append(
-            f"{idx + 1}. <code>{escape(item.name)}</code>\n"
-            f"   📦 <b>{escape(size_label)}</b>{escape(extra)}"
-        )
-        short_name = item.name if len(item.name) <= 30 else item.name[:27] + "..."
+    buttons: list[list[dict[str, Any]]] = []
+    if selected_count > 0 and shortfall == 0:
         buttons.append(
             [
                 btn_cb(
-                    f"👁 {idx + 1}. {short_name} ({size_label})",
-                    f"dl:preview:{token}:{idx}",
+                    t(lang, "btn_dl_selected", count=selected_count),
+                    f"dl:batch:{token}",
+                    style="success",
+                )
+            ]
+        )
+    elif shortfall > 0:
+        bonus_per_ad = max(1, settings.bonus_per_ad)
+        ads_needed = math.ceil(shortfall / bonus_per_ad)
+        lines.append(
+            t(
+                lang,
+                "batch_shortfall_note",
+                selected=selected_count,
+                shortfall=shortfall,
+                ads_needed=ads_needed,
+            )
+        )
+        ad_row: list[dict[str, Any]] = []
+        if (
+            public_base_url.startswith("https://")
+            and settings.ads_enabled
+            and settings.monetag_zone_id
+        ):
+            ad_row.append(
+                btn_webapp(
+                    t(
+                        lang,
+                        "btn_watch_ads_batch",
+                        bonus=bonus_per_ad,
+                        shortfall=shortfall,
+                    ),
+                    f"{public_base_url}/miniapp?tab=account&need={shortfall}",
                     style="primary",
                 )
+            )
+        ad_row.append(
+            btn_cb(
+                t(lang, "btn_refresh_credits"),
+                f"dl:refresh:{token}:{page}",
+                style="success",
+            )
+        )
+        buttons.append(ad_row)
+        buttons.append(
+            [
+                btn_cb(
+                    t(lang, "btn_upgrade", price=settings.premium_price_inr),
+                    "prem:view",
+                    style="success",
+                )
+            ]
+        )
+
+    lines.append("")
+    buttons.append(
+        [
+            btn_cb(t(lang, "btn_select_all"), f"dl:selall:{token}:{page}", style="primary"),
+            btn_cb(t(lang, "btn_clear_sel"), f"dl:selnone:{token}:{page}"),
+        ]
+    )
+
+    for idx in range(start, end):
+        item = batch.files[idx]
+        checked = idx in batch.selected
+        mark = "✅" if checked else "⬜"
+        size_label = item.size_formatted or format_bytes(item.size)
+        extra = f" | {item.quality}" if item.quality else ""
+        lines.append(
+            f"{mark} {idx + 1}. <code>{escape(item.name)}</code>\n"
+            f"   📦 <b>{escape(size_label)}</b>{escape(extra)}"
+        )
+        short_name = item.name if len(item.name) <= 24 else item.name[:21] + "..."
+        buttons.append(
+            [
+                btn_cb(
+                    f"{mark} {idx + 1}. {short_name} ({size_label})",
+                    f"dl:tog:{token}:{idx}",
+                    style="success" if checked else None,
+                ),
+                btn_cb("👁", f"dl:preview:{token}:{idx}", style="primary"),
             ]
         )
 
@@ -570,6 +699,111 @@ def _build_batch_view(
     return "\n".join(lines), buttons
 
 
+def _build_upload_caption(
+    settings: BotSettings,
+    lang: str,
+    tb_file: TeraBoxFile,
+    size_bytes: int,
+    bot_username: str,
+) -> str:
+    caption = render_file_caption(
+        settings.file_caption,
+        file_name=tb_file.name,
+        size=format_bytes(size_bytes),
+        quality=tb_file.quality,
+        duration=tb_file.duration,
+        bot_username=bot_username,
+    )
+    if settings.auto_delete_seconds > 0:
+        caption += t(
+            lang,
+            "autodel_footer",
+            time_label=_format_autodel_label(settings.auto_delete_seconds),
+        )
+    return caption
+
+
+async def _record_file_history(
+    state: AppState,
+    *,
+    user_id: int,
+    terabox_url: str,
+    tb_file: TeraBoxFile,
+    video_id: str,
+    action: str,
+) -> None:
+    vid = video_id or (
+        state.db.make_video_id(terabox_url, tb_file.name) if terabox_url else ""
+    )
+    if not vid:
+        return
+    try:
+        await state.db.record_user_history(
+            user_id=user_id,
+            video_id=vid,
+            terabox_url=terabox_url,
+            name=tb_file.name,
+            size=tb_file.size,
+            size_formatted=tb_file.size_formatted or format_bytes(tb_file.size),
+            quality=tb_file.quality or "HD",
+            duration=tb_file.duration,
+            thumbnail=tb_file.thumbnail,
+            action=action,
+        )
+    except Exception as exc:
+        logger.debug("History record failed: %s", exc)
+
+
+async def _build_history_view(
+    state: AppState, user: UserRecord, page: int = 1
+) -> tuple[str, list[list[dict[str, Any]]]]:
+    lang = user.language
+    items, total = await state.db.list_user_history(user.user_id, page=page, per_page=6)
+    total_pages = max(1, (total + 5) // 6)
+    page = max(1, min(page, total_pages))
+
+    header = f"📜 <b>{small_caps(t(lang, 'history_title'))}</b>"
+    if not items:
+        text = f"{header}\n━━━━━━━━━━━━━━━━━━━━\n{t(lang, 'history_empty')}"
+        return text, [[btn_cb(t(lang, "btn_home"), "usr:home", style="primary")]]
+
+    lines = [f"{header} ({total})\n━━━━━━━━━━━━━━━━━━━━"]
+    buttons: list[list[dict[str, Any]]] = []
+    start_num = (page - 1) * 6 + 1
+    for offset, item in enumerate(items):
+        num = start_num + offset
+        icon = "📥" if item.action == "download" else "▶️"
+        size_label = item.size_formatted or format_bytes(item.size)
+        lines.append(
+            f"{num}. {icon} <code>{escape(item.name)}</code>\n"
+            f"   📦 <b>{escape(size_label)}</b> | 🎞 {escape(item.quality)}"
+        )
+        short = item.name if len(item.name) <= 24 else item.name[:21] + "..."
+        buttons.append(
+            [
+                btn_cb(f"{icon} {num}. {short}", f"usr:hopen:{item.video_id}", style="primary"),
+                btn_cb("🔗", f"shr:{item.video_id}"),
+            ]
+        )
+
+    if total_pages > 1:
+        nav: list[dict[str, Any]] = []
+        if page > 1:
+            nav.append(btn_cb("⬅️ Prev", f"usr:history:{page - 1}"))
+        nav.append(btn_cb(f"{page}/{total_pages}", "fj:noop"))
+        if page < total_pages:
+            nav.append(btn_cb("Next ➡️", f"usr:history:{page + 1}"))
+        buttons.append(nav)
+
+    buttons.append(
+        [
+            btn_cb(t(lang, "btn_clear_history"), "usr:clear_hist", style="danger"),
+            btn_cb(t(lang, "btn_home"), "usr:home"),
+        ]
+    )
+    return "\n".join(lines), buttons
+
+
 async def _process_single_file(
     client: Any,
     state: AppState,
@@ -578,8 +812,11 @@ async def _process_single_file(
     user_id: int,
     tb_file: TeraBoxFile,
     status_msg_id: int,
+    *,
+    terabox_url: str = "",
+    video_id: str = "",
 ) -> bool:
-    """Download, prepare video, upload up to 2GB, schedule auto-delete, clean server."""
+    """Send via instant Telegram cache if present; else download, upload & cache."""
     settings = await state.db.get_settings()
     user = await state.db.get_user(user_id)
     if user is None:
@@ -633,6 +870,89 @@ async def _process_single_file(
         )
         return False
 
+    effective_vid = video_id or (
+        state.db.make_video_id(terabox_url, tb_file.name) if terabox_url else ""
+    )
+    is_vid = tb_file.file_type == "video" or is_video_file(Path(tb_file.name), tb_file.file_type)
+    file_buttons = _file_share_buttons(
+        lang, state.bot_username, effective_vid if is_vid else ""
+    )
+
+    # 1. Try Instant Telegram Cache (0s send, zero bandwidth & zero API credits)
+    cached = await state.db.get_cached_file(terabox_url, tb_file.name, tb_file.size)
+    if cached is not None:
+        cached_size = cached.size or tb_file.size
+        caption = _build_upload_caption(
+            settings, lang, tb_file, cached_size, state.bot_username
+        )
+        sent_msg_id: int | None = None
+        if cached.tg_file_id:
+            sent_msg_id = await state.bot_api.send_cached_media(
+                chat_id,
+                file_id=cached.tg_file_id,
+                is_video=cached.is_video,
+                caption=caption,
+                buttons=file_buttons,
+                reply_to_message_id=reply_to_msg_id,
+            )
+        if (
+            sent_msg_id is None
+            and cached.backup_chat_id is not None
+            and cached.backup_message_id is not None
+        ):
+            sent_msg_id = await state.bot_api.copy_message(
+                chat_id,
+                from_chat_id=cached.backup_chat_id,
+                message_id=cached.backup_message_id,
+                caption=caption,
+                buttons=file_buttons,
+                reply_to_message_id=reply_to_msg_id,
+            )
+
+        if sent_msg_id is not None:
+            await state.db.record_download(user_id, cached_size)
+            await _record_file_history(
+                state,
+                user_id=user_id,
+                terabox_url=terabox_url,
+                tb_file=tb_file,
+                video_id=effective_vid,
+                action="download",
+            )
+            if settings.auto_delete_seconds > 0:
+                asyncio.create_task(
+                    _schedule_telegram_delete(
+                        client, chat_id, sent_msg_id, settings.auto_delete_seconds
+                    )
+                )
+            return True
+
+        await state.db.delete_cached_file(terabox_url, tb_file.name, tb_file.size)
+
+    # Refresh download URL on demand if this preview came from a cached saved entry
+    dlink = tb_file.normal_dlink
+    if not dlink and terabox_url:
+        try:
+            refreshed = await fetch_terabox_with_rotation(
+                state.db,
+                state.config.xapiverse_api_url,
+                terabox_url,
+                auto_rotate=settings.auto_rotate_keys,
+            )
+            matched = next((f for f in refreshed.files if f.name == tb_file.name), None)
+            if matched and matched.normal_dlink:
+                dlink = matched.normal_dlink
+        except Exception as exc:
+            logger.warning("On-demand dlink refresh failed for %s: %s", tb_file.name, exc)
+
+    if not dlink:
+        await state.bot_api.edit_or_send(
+            chat_id,
+            "❌ <b>Download Link Expired</b>\nPlease send the TeraBox link again.",
+            message_id=status_msg_id,
+        )
+        return False
+
     if state.download_semaphore.locked():
         await state.bot_api.edit_or_send(
             chat_id,
@@ -656,7 +976,7 @@ async def _process_single_file(
                 await tracker.update(done, total)
 
             file_path = await download_file(
-                url=tb_file.normal_dlink,
+                url=dlink,
                 dest_dir=work_dir,
                 filename=tb_file.name,
                 expected_size=tb_file.size,
@@ -721,20 +1041,9 @@ async def _process_single_file(
             async def ul_cb(sent: int, total: int) -> None:
                 await tracker.update(sent, total)
 
-            caption = render_file_caption(
-                settings.file_caption,
-                file_name=tb_file.name,
-                size=format_bytes(actual_size),
-                quality=tb_file.quality,
-                duration=tb_file.duration,
-                bot_username=state.bot_username,
+            caption = _build_upload_caption(
+                settings, lang, tb_file, actual_size, state.bot_username
             )
-            if settings.auto_delete_seconds > 0:
-                caption += t(
-                    lang,
-                    "autodel_footer",
-                    time_label=_format_autodel_label(settings.auto_delete_seconds),
-                )
 
             sent_msg = await client.send_file(
                 chat_id,
@@ -748,7 +1057,61 @@ async def _process_single_file(
                 progress_callback=ul_cb,
             )
 
+            if sent_msg is not None and file_buttons:
+                await state.bot_api.edit_message_reply_markup(
+                    chat_id, sent_msg.id, buttons=file_buttons
+                )
+
+            if sent_msg is not None and getattr(sent_msg, "media", None) is not None:
+                tg_file_id = ""
+                if pack_bot_file_id is not None:
+                    try:
+                        tg_file_id = pack_bot_file_id(sent_msg.media) or ""
+                    except Exception:
+                        tg_file_id = ""
+                backup_chat_id: int | str | None = None
+                backup_msg_id: int | None = None
+                if settings.log_channel_id:
+                    target_chat: int | str = (
+                        int(settings.log_channel_id)
+                        if settings.log_channel_id.lstrip("-").isdigit()
+                        else settings.log_channel_id
+                    )
+                    try:
+                        backup_msg_id = await state.bot_api.copy_message(
+                            target_chat,
+                            from_chat_id=chat_id,
+                            message_id=sent_msg.id,
+                        )
+                        if backup_msg_id is not None:
+                            backup_chat_id = target_chat
+                    except Exception:
+                        pass
+                if tg_file_id or backup_msg_id is not None:
+                    try:
+                        await state.db.save_cached_file(
+                            terabox_url=terabox_url,
+                            name=tb_file.name,
+                            size=actual_size,
+                            quality=tb_file.quality,
+                            duration=tb_file.duration,
+                            tg_file_id=tg_file_id,
+                            is_video=supports_streaming,
+                            backup_chat_id=backup_chat_id,
+                            backup_message_id=backup_msg_id,
+                        )
+                    except Exception as exc:
+                        logger.warning("Failed saving cached file metadata: %s", exc)
+
             await state.db.record_download(user_id, actual_size)
+            await _record_file_history(
+                state,
+                user_id=user_id,
+                terabox_url=terabox_url,
+                tb_file=tb_file,
+                video_id=effective_vid,
+                action="download",
+            )
 
             if settings.auto_delete_seconds > 0 and sent_msg is not None:
                 asyncio.create_task(
@@ -828,6 +1191,160 @@ async def _notify_admins_new_user(
     await asyncio.gather(*(_send_one(aid) for aid in state.config.admin_ids))
 
 
+async def run_premium_expiry_check(state: AppState) -> tuple[int, int]:
+    """Notify users whose Premium expires soon or has just expired."""
+    settings = await state.db.get_settings()
+    renew_cb = "prem:buy" if settings.upi_id else "prem:view"
+
+    reminded = 0
+    soon_users = await state.db.find_users_needing_expiry_reminder(within_hours=48)
+    for u in soon_users:
+        if u.premium_until is None:
+            continue
+        until_str = u.premium_until.strftime("%Y-%m-%d")
+        text = t(
+            u.language,
+            "prem_expiring_soon",
+            title=small_caps("Premium Expiring Soon"),
+            expiry=until_str,
+        )
+        buttons = [
+            [
+                btn_cb(
+                    t(u.language, "btn_renew_now", price=settings.premium_price_inr),
+                    renew_cb,
+                    style="success",
+                )
+            ]
+        ]
+        try:
+            await state.bot_api.send_message(u.user_id, text, buttons=buttons)
+            reminded += 1
+        except Exception as exc:
+            logger.debug("Expiry reminder send failed for %s: %s", u.user_id, exc)
+        await state.db.mark_expiry_reminded(u.user_id, until_str)
+
+    expired_count = 0
+    expired_users = await state.db.expire_due_premium_users()
+    for u in expired_users:
+        text = t(
+            u.language,
+            "prem_expired_notice",
+            title=small_caps("Premium Plan Expired"),
+        )
+        buttons = [
+            [
+                btn_cb(
+                    t(u.language, "btn_renew_now", price=settings.premium_price_inr),
+                    renew_cb,
+                    style="success",
+                )
+            ]
+        ]
+        try:
+            await state.bot_api.send_message(u.user_id, text, buttons=buttons)
+            expired_count += 1
+        except Exception as exc:
+            logger.debug("Expired notice send failed for %s: %s", u.user_id, exc)
+
+    return reminded, expired_count
+
+
+async def _open_saved_video_in_bot(
+    state: AppState,
+    *,
+    chat_id: int,
+    user: UserRecord,
+    settings: BotSettings,
+    video_id: str,
+    reply_to_message_id: int | None = None,
+    replace_message_id: int | None = None,
+) -> bool:
+    """Open a saved video preview directly from `/start vid_<id>` or `/history`."""
+    saved = await state.db.get_saved_video(video_id)
+    if saved is None:
+        return False
+
+    lang = user.language
+    now = datetime.now(timezone.utc)
+    cache_mins = max(0, settings.stream_cache_minutes)
+    cached_file = await state.db.get_cached_file(saved.terabox_url, saved.name, saved.size)
+    streams_fresh = bool(saved.streams) and (
+        cache_mins > 0
+        and (now - saved.stream_updated_at) <= timedelta(minutes=cache_mins)
+    )
+
+    tb_file: TeraBoxFile | None = None
+    files_list: list[TeraBoxFile] = []
+    matched_idx = 0
+    status_msg_id = replace_message_id
+
+    if not cached_file and not streams_fresh:
+        active_key = await state.db.get_active_api_key()
+        if active_key is not None:
+            if status_msg_id is None:
+                status_msg_id = await state.bot_api.send_message(
+                    chat_id,
+                    t(lang, "fetching_link", title=small_caps(t(lang, "fetching_title"))),
+                    reply_to_message_id=reply_to_message_id,
+                )
+            try:
+                tb_resp = await fetch_terabox_with_rotation(
+                    state.db,
+                    state.config.xapiverse_api_url,
+                    saved.terabox_url,
+                    auto_rotate=settings.auto_rotate_keys,
+                )
+                if tb_resp.files:
+                    files_list = tb_resp.files
+                    matched_idx = next(
+                        (i for i, f in enumerate(files_list) if f.name == saved.name),
+                        saved.file_index if 0 <= saved.file_index < len(files_list) else 0,
+                    )
+                    tb_file = files_list[matched_idx]
+            except Exception as exc:
+                logger.warning("Deep-link refresh failed for %s: %s", video_id, exc)
+
+    if tb_file is None:
+        tb_file = TeraBoxFile(
+            name=saved.name,
+            file_path=f"/{saved.name}",
+            size=saved.size,
+            size_formatted=saved.size_formatted or format_bytes(saved.size),
+            file_type="video",
+            duration=saved.duration,
+            quality=saved.quality,
+            normal_dlink="",
+            fast_stream_url=dict(saved.streams),
+            subtitle_url=saved.subtitle_url,
+            thumbnail=saved.thumbnail,
+        )
+        files_list = [tb_file]
+        matched_idx = 0
+
+    state.prune_batches()
+    tok = uuid4().hex[:10]
+    state.pending_batches[tok] = PendingBatch(
+        user_id=user.user_id,
+        files=files_list,
+        terabox_url=saved.terabox_url,
+    )
+    pre_thumb = await state.db.get_saved_video_thumb(saved.id) if saved.has_thumb else None
+    await _send_file_preview(
+        state,
+        chat_id,
+        user,
+        settings,
+        tok,
+        matched_idx,
+        tb_file,
+        terabox_url=saved.terabox_url,
+        replace_message_id=status_msg_id,
+        pre_fetched_thumb=pre_thumb,
+    )
+    return True
+
+
 def register_user_handlers(client: Any, state: AppState) -> None:
     """Register user commands, profile/language, QR payment, previews & downloads."""
 
@@ -892,60 +1409,15 @@ def register_user_handlers(client: Any, state: AppState) -> None:
 
         if start_arg.startswith("vid_"):
             video_id = start_arg[4:].strip()
-            saved = await state.db.get_saved_video(video_id)
-            if saved is not None:
-                active_key = await state.db.get_active_api_key()
-                if active_key is not None:
-                    status_msg_id = await state.bot_api.send_message(
-                        event.chat_id,
-                        t(
-                            lang,
-                            "fetching_link",
-                            title=small_caps(t(lang, "fetching_title")),
-                        ),
-                        reply_to_message_id=event.id,
-                    )
-                    try:
-                        tb_resp = await fetch_terabox_with_rotation(
-                            state.db,
-                            state.config.xapiverse_api_url,
-                            saved.terabox_url,
-                            auto_rotate=settings.auto_rotate_keys,
-                        )
-                        if tb_resp.files:
-                            matched_idx = next(
-                                (
-                                    i
-                                    for i, f in enumerate(tb_resp.files)
-                                    if f.name == saved.name
-                                ),
-                                saved.file_index
-                                if 0 <= saved.file_index < len(tb_resp.files)
-                                else 0,
-                            )
-                            state.prune_batches()
-                            tok = uuid4().hex[:10]
-                            state.pending_batches[tok] = PendingBatch(
-                                user_id=event.sender_id,
-                                files=tb_resp.files,
-                                terabox_url=saved.terabox_url,
-                            )
-                            await _send_file_preview(
-                                state,
-                                event.chat_id,
-                                user,
-                                settings,
-                                tok,
-                                matched_idx,
-                                tb_resp.files[matched_idx],
-                                terabox_url=saved.terabox_url,
-                                replace_message_id=status_msg_id,
-                            )
-                            return
-                    except Exception as exc:
-                        logger.warning("Deep-link refresh failed for %s: %s", video_id, exc)
-                        if status_msg_id:
-                            await state.bot_api.delete_message(event.chat_id, status_msg_id)
+            if await _open_saved_video_in_bot(
+                state,
+                chat_id=event.chat_id,
+                user=user,
+                settings=settings,
+                video_id=video_id,
+                reply_to_message_id=event.id,
+            ):
+                return
 
         text, buttons = _build_home_view(settings, user, state.config.public_base_url)
         await state.bot_api.send_message(
@@ -982,6 +1454,20 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             ],
             [btn_cb(t(user.language, "btn_profile"), "usr:profile")],
         ]
+        await state.bot_api.send_message(
+            event.chat_id, text, buttons=buttons, reply_to_message_id=event.id
+        )
+
+    @client.on(events.NewMessage(pattern=r"^/history(?:@\w+)?(?:\s|$)"))
+    async def cmd_history(event: Any) -> None:
+        logger.info("Command /history from sender_id=%s", event.sender_id)
+        sender = await event.get_sender()
+        user = await state.db.upsert_user(
+            event.sender_id,
+            username=getattr(sender, "username", None),
+            first_name=getattr(sender, "first_name", None),
+        )
+        text, buttons = await _build_history_view(state, user, page=1)
         await state.bot_api.send_message(
             event.chat_id, text, buttons=buttons, reply_to_message_id=event.id
         )
@@ -1050,6 +1536,66 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             )
             await event.answer()
             return
+
+        if data.startswith("usr:history:"):
+            page = int(data.split(":")[2]) if data.split(":")[2].isdigit() else 1
+            text, buttons = await _build_history_view(state, user, page=page)
+            await state.bot_api.edit_or_send(
+                event.chat_id, text, message_id=event.message_id, buttons=buttons
+            )
+            await event.answer()
+            return
+
+        if data == "usr:clear_hist":
+            await state.db.clear_user_history(event.sender_id)
+            text, buttons = await _build_history_view(state, user, page=1)
+            await state.bot_api.edit_or_send(
+                event.chat_id, text, message_id=event.message_id, buttons=buttons
+            )
+            await event.answer(t(user.language, "history_cleared"))
+            return
+
+        if data.startswith("usr:hopen:"):
+            video_id = data.split(":", maxsplit=2)[2]
+            await event.answer("Opening video...")
+            ok = await _open_saved_video_in_bot(
+                state,
+                chat_id=event.chat_id,
+                user=user,
+                settings=settings,
+                video_id=video_id,
+                replace_message_id=event.message_id,
+            )
+            if not ok:
+                await event.answer(t(user.language, "link_expired"), alert=True)
+            return
+
+    @client.on(events.CallbackQuery(pattern=rb"^shr:"))
+    async def handle_share_video_cb(event: Any) -> None:
+        video_id = event.data.decode("utf-8", errors="ignore").split(":", maxsplit=1)[1]
+        user = await state.db.upsert_user(event.sender_id)
+        lang = user.language
+        special_link = _video_special_link(state.bot_username, video_id)
+        if not special_link:
+            await event.answer("Bot username unavailable.", alert=True)
+            return
+        saved = await state.db.get_saved_video(video_id)
+        title = saved.name if saved else "TeraBox Video"
+        share_url = _video_telegram_share_url(special_link, title)
+        card = t(
+            lang,
+            "share_link_card",
+            title=small_caps("Special Shareable Link"),
+            name=escape(title),
+            url=escape(special_link),
+        )
+        await state.bot_api.send_message(
+            event.chat_id,
+            card,
+            buttons=[[btn_url(t(lang, "btn_send_share"), share_url, style="success")]],
+            reply_to_message_id=event.message_id,
+        )
+        await event.answer("🔗 Special link generated!")
 
     @client.on(events.CallbackQuery(pattern=rb"^prem:"))
     async def handle_premium_cb(event: Any) -> None:
@@ -1286,16 +1832,67 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             await event.answer(t(lang, "not_your_request"), alert=True)
             return
 
-        if action == "page" and len(parts) == 4:
+        settings = await state.db.get_settings()
+
+        if action in ("page", "refresh") and len(parts) == 4:
             page = int(parts[3])
-            text, buttons = _build_batch_view(lang, token, batch, page=page)
+            text, buttons = _build_batch_view(
+                settings,
+                user,
+                token,
+                batch,
+                public_base_url=state.config.public_base_url,
+                page=page,
+            )
+            await state.bot_api.edit_or_send(
+                event.chat_id, text, message_id=event.message_id, buttons=buttons
+            )
+            await event.answer("🔄 Credits updated!" if action == "refresh" else "")
+            return
+
+        if action == "tog" and len(parts) == 4:
+            idx = int(parts[3])
+            if idx < 0 or idx >= len(batch.files):
+                await event.answer("Invalid file.", alert=True)
+                return
+            if idx in batch.selected:
+                batch.selected.remove(idx)
+            else:
+                batch.selected.add(idx)
+            page = idx // FILES_PER_PAGE
+            text, buttons = _build_batch_view(
+                settings,
+                user,
+                token,
+                batch,
+                public_base_url=state.config.public_base_url,
+                page=page,
+            )
             await state.bot_api.edit_or_send(
                 event.chat_id, text, message_id=event.message_id, buttons=buttons
             )
             await event.answer()
             return
 
-        settings = await state.db.get_settings()
+        if action in ("selall", "selnone") and len(parts) == 4:
+            page = int(parts[3])
+            if action == "selall":
+                batch.selected = set(range(len(batch.files)))
+            else:
+                batch.selected.clear()
+            text, buttons = _build_batch_view(
+                settings,
+                user,
+                token,
+                batch,
+                public_base_url=state.config.public_base_url,
+                page=page,
+            )
+            await state.bot_api.edit_or_send(
+                event.chat_id, text, message_id=event.message_id, buttons=buttons
+            )
+            await event.answer()
+            return
 
         if action == "preview" and len(parts) == 4:
             idx = int(parts[3])
@@ -1361,6 +1958,10 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                     event.sender_id,
                     tb_file,
                     status_msg_id,
+                    terabox_url=batch.terabox_url,
+                    video_id=state.db.make_video_id(batch.terabox_url, tb_file.name)
+                    if batch.terabox_url
+                    else "",
                 )
                 if ok:
                     await state.bot_api.delete_message(event.chat_id, status_msg_id)
@@ -1368,11 +1969,42 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                 state.active_user_tasks.discard(event.sender_id)
             return
 
-        if action == "all":
-            await event.answer("Batch download started...")
+        if action in ("all", "batch"):
+            if action == "all":
+                batch.selected = set(range(len(batch.files)))
+            selected_indices = sorted(
+                i for i in batch.selected if 0 <= i < len(batch.files)
+            )
+            if not selected_indices:
+                await event.answer(t(lang, "batch_none_selected"), alert=True)
+                return
+
+            daily_limit, _ = _plan_limits(settings, user)
+            if daily_limit is not None:
+                remaining = max(0, daily_limit - user.daily_count)
+                if len(selected_indices) > remaining:
+                    text, buttons = _build_batch_view(
+                        settings,
+                        user,
+                        token,
+                        batch,
+                        public_base_url=state.config.public_base_url,
+                        page=0,
+                    )
+                    await state.bot_api.edit_or_send(
+                        event.chat_id, text, message_id=event.message_id, buttons=buttons
+                    )
+                    await event.answer(
+                        f"Need {len(selected_indices) - remaining} more credit(s)! Watch ads or deselect files.",
+                        alert=True,
+                    )
+                    return
+
+            total_sel = len(selected_indices)
+            await event.answer(f"Starting batch ({total_sel} files)...")
             status_msg_id = await state.bot_api.edit_or_send(
                 event.chat_id,
-                f"📁 <b>Batch (0/{len(batch.files)})</b>...",
+                f"📁 <b>Batch (0/{total_sel})</b>...",
                 message_id=event.message_id,
             )
             if status_msg_id is None:
@@ -1381,7 +2013,8 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             state.active_user_tasks.add(event.sender_id)
             sent_count = 0
             try:
-                for idx, tb_file in enumerate(batch.files, start=1):
+                for step_num, f_idx in enumerate(selected_indices, start=1):
+                    tb_file = batch.files[f_idx]
                     latest_user = await state.db.get_user(event.sender_id)
                     assert latest_user is not None
                     latest_settings = await state.db.get_settings()
@@ -1392,7 +2025,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                         )
                         await state.bot_api.edit_or_send(
                             event.chat_id,
-                            f"<b>Stopped at {idx}/{len(batch.files)}</b>\n\n{lim_text}",
+                            f"<b>Stopped at {step_num}/{total_sel}</b>\n\n{lim_text}",
                             message_id=status_msg_id,
                             buttons=lim_buttons,
                         )
@@ -1400,7 +2033,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
 
                     await state.bot_api.edit_or_send(
                         event.chat_id,
-                        f"📁 <b>Batch [{idx}/{len(batch.files)}]</b>\n"
+                        f"📁 <b>Batch [{step_num}/{total_sel}]</b>\n"
                         f"📄 <code>{escape(tb_file.name)}</code>",
                         message_id=status_msg_id,
                     )
@@ -1412,13 +2045,17 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                         event.sender_id,
                         tb_file,
                         status_msg_id,
+                        terabox_url=batch.terabox_url,
+                        video_id=state.db.make_video_id(batch.terabox_url, tb_file.name)
+                        if batch.terabox_url
+                        else "",
                     )
                     if ok:
                         sent_count += 1
 
                 await state.bot_api.edit_or_send(
                     event.chat_id,
-                    f"✅ <b>Batch Complete:</b> {sent_count}/{len(batch.files)} file(s) sent.",
+                    f"✅ <b>Batch Complete:</b> {sent_count}/{total_sel} file(s) sent.",
                     message_id=status_msg_id,
                 )
             finally:
@@ -1578,7 +2215,14 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             )
             return
 
-        batch_text, batch_buttons = _build_batch_view(lang, token, batch, page=0)
+        batch_text, batch_buttons = _build_batch_view(
+            settings,
+            user,
+            token,
+            batch,
+            public_base_url=state.config.public_base_url,
+            page=0,
+        )
         await state.bot_api.edit_or_send(
             event.chat_id, batch_text, message_id=status_msg_id, buttons=batch_buttons
         )

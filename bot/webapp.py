@@ -276,6 +276,17 @@ def _render_miniapp_home_html(
     }}
     .vbtn-play {{ background: linear-gradient(135deg, var(--primary), var(--accent)); }}
     .vbtn-bot {{ background: rgba(124, 58, 237, 0.85); }}
+    .vbtn-share {{ background: rgba(16, 185, 129, 0.25); color: #6ee7b7; flex: 0 0 auto; padding: 6px 10px; }}
+    .goal-banner {{
+      background: rgba(59, 130, 246, 0.16);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: #bfdbfe;
+      line-height: 1.45;
+      margin-bottom: 10px;
+    }}
     .pager {{
       display: flex;
       align-items: center;
@@ -411,8 +422,19 @@ def _render_miniapp_home_html(
       <div id="linkResults" class="grid"></div>
     </div>
 
-    <!-- TAB 3: ACCOUNT & OPTIONAL REWARDS -->
+    <!-- TAB 3: HISTORY -->
+    <div id="tabHistory" class="tab-panel">
+      <div class="section-head">
+        <h2>📜 My Watch &amp; Download History</h2>
+        <button id="btnClearHist" class="go-btn" style="background:#ef4444;padding:6px 12px;font-size:12px;" type="button">🗑 Clear</button>
+      </div>
+      <div id="histStatus" class="status">⏳ Loading history...</div>
+      <div id="histGrid" class="grid"></div>
+    </div>
+
+    <!-- TAB 4: ACCOUNT & OPTIONAL REWARDS -->
     <div id="tabAccount" class="tab-panel">
+      <div id="batchGoalBanner" class="goal-banner" style="display:none;"></div>
       <div class="stats-grid">
         <div class="stat-box">
           <div class="stat-label">Today's Downloads</div>
@@ -443,6 +465,7 @@ def _render_miniapp_home_html(
     <div class="tabbar-inner">
       <button class="tab-btn active" data-tab="tabLibrary" type="button">🎬 Library</button>
       <button class="tab-btn" data-tab="tabLink" type="button">🔗 Paste Link</button>
+      <button class="tab-btn" data-tab="tabHistory" type="button">📜 History</button>
       <button class="tab-btn" data-tab="tabAccount" type="button">👤 Account</button>
     </div>
   </div>
@@ -482,14 +505,38 @@ def _render_miniapp_home_html(
         .replace(/"/g, "&quot;");
     }}
 
+    const urlParams = new URLSearchParams(window.location.search);
+    const batchNeedCredits = Math.max(0, parseInt(urlParams.get("need") || "0", 10) || 0);
+    let sessionBonusEarned = 0;
+
+    function switchTab(tabId) {{
+      document.querySelectorAll(".tab-btn").forEach((b) => {{
+        b.classList.toggle("active", b.dataset.tab === tabId);
+      }});
+      document.querySelectorAll(".tab-panel").forEach((p) => {{
+        p.classList.toggle("active", p.id === tabId);
+      }});
+      if (tabId === "tabHistory") loadHistory();
+    }}
+
     document.querySelectorAll(".tab-btn").forEach((btn) => {{
-      btn.onclick = () => {{
-        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
-        btn.classList.add("active");
-        document.getElementById(btn.dataset.tab).classList.add("active");
-      }};
+      btn.onclick = () => switchTab(btn.dataset.tab);
     }});
+
+    function shareVideoLink(videoId, title, statusTarget) {{
+      if (!botUsername || !videoId) return;
+      const specialLink = `https://t.me/${{botUsername}}?start=vid_${{videoId}}`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+        navigator.clipboard.writeText(specialLink).catch(() => {{}});
+      }}
+      if (statusTarget) {{
+        statusTarget.style.display = "block";
+        statusTarget.style.color = "#34d399";
+        statusTarget.textContent = `🔗 Special link copied: ${{specialLink}}`;
+      }}
+      const shareUrl = `https://t.me/share/url?url=${{encodeURIComponent(specialLink)}}&text=${{encodeURIComponent("🎬 Watch / Download: " + (title || "TeraBox Video"))}}`;
+      if (tg && tg.openTelegramLink) tg.openTelegramLink(shareUrl);
+    }}
 
     function openInBot(videoId) {{
       if (!botUsername || !videoId) return;
@@ -539,6 +586,9 @@ def _render_miniapp_home_html(
       const qList = (v.stream_qualities && v.stream_qualities.length)
         ? v.stream_qualities.join(", ")
         : (v.quality || "HD");
+      const actBadge = v.action
+        ? `<span class="vpill">${{v.action === "download" ? "📥 Downloaded" : "▶️ Watched"}}</span>`
+        : "";
 
       card.innerHTML = `
         <div class="thumb-wrap">
@@ -549,6 +599,7 @@ def _render_miniapp_home_html(
         <div class="vinfo">
           <div class="vtitle">${{esc(v.name)}}</div>
           <div class="vmeta">
+            ${{actBadge}}
             <span class="vpill q">🎞 ${{esc(v.quality || "HD")}}</span>
             <span class="vpill">📦 ${{esc(v.size_label)}}</span>
             <span class="vpill">📺 ${{esc(qList)}}</span>
@@ -556,12 +607,15 @@ def _render_miniapp_home_html(
           <div class="vactions">
             <button class="vbtn vbtn-play" type="button">▶️ Stream</button>
             ${{botUsername ? '<button class="vbtn vbtn-bot" type="button">📥 Download</button>' : ''}}
+            ${{botUsername ? '<button class="vbtn vbtn-share" type="button" title="Share Link">🔗</button>' : ''}}
           </div>
         </div>
       `;
       card.querySelector(".vbtn-play").onclick = () => playSavedVideo(v.id, statusTarget);
       const dlBtn = card.querySelector(".vbtn-bot");
       if (dlBtn) dlBtn.onclick = () => openInBot(v.id);
+      const shrBtn = card.querySelector(".vbtn-share");
+      if (shrBtn) shrBtn.onclick = () => shareVideoLink(v.id, v.name, statusTarget);
       container.appendChild(card);
     }}
 
@@ -657,6 +711,77 @@ def _render_miniapp_home_html(
       }}
     }};
 
+    async function loadHistory() {{
+      const histStatus = document.getElementById("histStatus");
+      const histGrid = document.getElementById("histGrid");
+      if (!initData) {{
+        histStatus.style.display = "block";
+        histStatus.style.color = "#f87171";
+        histStatus.textContent = "Open inside Telegram Mini App to view your personal history.";
+        return;
+      }}
+      histStatus.style.display = "block";
+      histStatus.style.color = "#60a5fa";
+      histStatus.textContent = "⏳ Loading history...";
+      histGrid.innerHTML = "";
+      try {{
+        const res = await fetch("/miniapp/api/history", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ initData }})
+        }});
+        const data = await res.json();
+        if (!res.ok || !data.ok) {{
+          histStatus.style.color = "#f87171";
+          histStatus.textContent = data.error || "Unable to load history.";
+          return;
+        }}
+        if (!data.items || !data.items.length) {{
+          histStatus.textContent = "Abhi koi watch/download history nahi hai.";
+          return;
+        }}
+        histStatus.style.display = "none";
+        data.items.forEach((v) => renderVideoCard(v, histGrid, histStatus));
+      }} catch (_e) {{
+        histStatus.style.color = "#f87171";
+        histStatus.textContent = "Network error loading history.";
+      }}
+    }}
+
+    document.getElementById("btnClearHist").onclick = async () => {{
+      if (!initData) return;
+      const histStatus = document.getElementById("histStatus");
+      const histGrid = document.getElementById("histGrid");
+      try {{
+        const res = await fetch("/miniapp/api/history/clear", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ initData }})
+        }});
+        if (res.ok) {{
+          histGrid.innerHTML = "";
+          histStatus.style.display = "block";
+          histStatus.style.color = "#34d399";
+          histStatus.textContent = "✅ History cleared.";
+        }}
+      }} catch (_e) {{}}
+    }};
+
+    function updateBatchGoalBanner() {{
+      const banner = document.getElementById("batchGoalBanner");
+      if (batchNeedCredits <= 0) {{
+        banner.style.display = "none";
+        return;
+      }}
+      banner.style.display = "block";
+      const remaining = Math.max(0, batchNeedCredits - sessionBonusEarned);
+      if (remaining === 0) {{
+        banner.textContent = `✅ Batch Goal Complete! +${{sessionBonusEarned}} credits earned. Bot me wapas jakar 🔄 Refresh Credits dabayein!`;
+      }} else {{
+        banner.textContent = `🎯 Batch Goal: ${{remaining}} aur credit(s) earn karein (${{sessionBonusEarned}}/${{batchNeedCredits}} earned), phir Bot me 🔄 Refresh Credits dabayein.`;
+      }}
+    }}
+
     function applyAccountState(data) {{
       appState = Object.assign(appState, data || {{}});
       document.getElementById("planPill").textContent = data.is_premium ? "💎 PREMIUM" : "🆓 FREE";
@@ -670,13 +795,16 @@ def _render_miniapp_home_html(
       const adDesc = document.getElementById("adDesc");
       if (!data.is_premium && data.ads_enabled && data.monetag_zone_id) {{
         adCard.style.display = "block";
-        const left = Math.max(0, data.max_bonus_ads_per_day - data.ads_watched_today);
-        adDesc.textContent = `Watch an optional short ad for +${{data.bonus_per_ad}} extra download (${{left}} left today).`;
+        const unlimited = (data.max_bonus_ads_per_day || 0) <= 0;
+        const left = unlimited ? 999 : Math.max(0, data.max_bonus_ads_per_day - data.ads_watched_today);
+        const leftLabel = unlimited ? "Unlimited" : `${{left}} left today`;
+        adDesc.textContent = `Watch an optional short ad for +${{data.bonus_per_ad}} extra download (${{leftLabel}}).`;
         btnWatchAd.textContent = `🎬 Watch Ad (+${{data.bonus_per_ad}} Bonus)`;
-        btnWatchAd.disabled = left <= 0;
+        btnWatchAd.disabled = (!unlimited) && left <= 0;
       }} else {{
         adCard.style.display = "none";
       }}
+      updateBatchGoalBanner();
     }}
 
     async function runMonetagAd(zoneId, format) {{
@@ -730,8 +858,9 @@ def _render_miniapp_home_html(
         }});
         const data = await res.json();
         if (res.ok && data.ok) {{
+          sessionBonusEarned += (data.bonus_per_ad || appState.bonus_per_ad || 1);
           adStatus.style.color = "#34d399";
-          adStatus.textContent = `✅ +${{appState.bonus_per_ad}} Bonus Download added!`;
+          adStatus.textContent = `✅ +${{data.bonus_per_ad || appState.bonus_per_ad}} Bonus Download added!`;
           applyAccountState(data);
         }} else {{
           adStatus.style.color = "#f87171";
@@ -750,7 +879,22 @@ def _render_miniapp_home_html(
       else if (botUsername) window.location.href = `https://t.me/${{botUsername}}`;
     }};
 
-    loadLibrary(1);
+    const initTab = urlParams.get("tab");
+    if (initTab === "account") {{
+      switchTab("tabAccount");
+    }} else if (initTab === "history") {{
+      switchTab("tabHistory");
+    }} else if (initTab === "link") {{
+      switchTab("tabLink");
+    }}
+
+    const startParam = (tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param) || urlParams.get("vid") || "";
+    const deepVid = startParam.startsWith("vid_") ? startParam.slice(4) : startParam;
+    if (deepVid) {{
+      playSavedVideo(deepVid, document.getElementById("libStatus"));
+    }} else {{
+      loadLibrary(1);
+    }}
     loadMe();
   </script>
 </body>
@@ -1088,6 +1232,7 @@ def _render_player_html(
       </div>
       <div class="footer-actions" style="margin-top:10px;">
         <button id="btnDlInBot" class="action-btn action-dl" type="button" style="display:none;">📥 Download in Bot</button>
+        <button id="btnShareVideo" class="action-btn action-more" type="button" style="display:none;">🔗 Share Link</button>
         <button id="btnClose" class="action-btn action-close" type="button">⬅️ Back to Bot</button>
       </div>
     </div>
@@ -1305,16 +1450,28 @@ def _render_player_html(
       window.location.href = "/miniapp/browse";
     }};
     const btnDlInBot = document.getElementById("btnDlInBot");
+    const btnShareVideo = document.getElementById("btnShareVideo");
     if (videoId && botUsername) {{
+      const specialLink = `https://t.me/${{botUsername}}?start=vid_${{videoId}}`;
       btnDlInBot.style.display = "block";
       btnDlInBot.onclick = () => {{
-        const link = `https://t.me/${{botUsername}}?start=vid_${{videoId}}`;
         if (tg && tg.openTelegramLink) {{
-          tg.openTelegramLink(link);
+          tg.openTelegramLink(specialLink);
           tg.close();
         }} else {{
-          window.open(link, "_blank");
+          window.open(specialLink, "_blank");
         }}
+      }};
+      btnShareVideo.style.display = "block";
+      btnShareVideo.onclick = () => {{
+        if (navigator.clipboard && navigator.clipboard.writeText) {{
+          navigator.clipboard.writeText(specialLink).catch(() => {{}});
+        }}
+        statusLine.style.display = "block";
+        statusLine.style.color = "#34d399";
+        statusLine.textContent = `🔗 Link copied: ${{specialLink}}`;
+        const shareUrl = `https://t.me/share/url?url=${{encodeURIComponent(specialLink)}}&text=${{encodeURIComponent("🎬 Watch / Download in Bot")}}`;
+        if (tg && tg.openTelegramLink) tg.openTelegramLink(shareUrl);
       }};
     }}
     document.getElementById("btnClose").onclick = () => {{
@@ -1788,6 +1945,8 @@ class WebAppServer:
         app.router.add_post("/miniapp/api/play-saved", self._handle_api_play_saved)
         app.router.add_post("/miniapp/api/refresh-stream", self._handle_api_refresh_stream)
         app.router.add_post("/miniapp/api/me", self._handle_api_me)
+        app.router.add_post("/miniapp/api/history", self._handle_api_history)
+        app.router.add_post("/miniapp/api/history/clear", self._handle_api_history_clear)
         app.router.add_post("/miniapp/api/reward-bonus", self._handle_api_reward_bonus)
         app.router.add_post("/miniapp/api/unlock-stream", self._handle_api_unlock_stream)
 
@@ -1839,6 +1998,22 @@ class WebAppServer:
                 content_type="text/html",
                 status=404,
             )
+
+        if record.video_id and record.user_id > 0:
+            saved = await self._db.get_saved_video(record.video_id)
+            if saved is not None:
+                await self._db.record_user_history(
+                    user_id=record.user_id,
+                    video_id=saved.id,
+                    terabox_url=saved.terabox_url,
+                    name=saved.name,
+                    size=saved.size,
+                    size_formatted=saved.size_formatted or format_bytes(saved.size),
+                    quality=saved.quality,
+                    duration=saved.duration,
+                    thumbnail=saved.thumbnail,
+                    action="watch",
+                )
 
         settings = await self._db.get_settings()
         return web.Response(
@@ -2190,6 +2365,62 @@ class WebAppServer:
         )
         settings = await self._db.get_settings()
         return web.json_response(self._serialize_user_state(user, settings))
+
+    async def _handle_api_history(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+        tg_user = self._extract_verified_user(body)
+        if tg_user is None or "id" not in tg_user:
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+
+        items, total = await self._db.list_user_history(
+            int(tg_user["id"]), page=1, per_page=25
+        )
+        saved_map: dict[str, Any] = {}
+        payload: list[dict[str, Any]] = []
+        for h in items:
+            if h.video_id not in saved_map:
+                saved_map[h.video_id] = await self._db.get_saved_video(h.video_id)
+            sv = saved_map[h.video_id]
+            thumb_url = (
+                f"/miniapp/thumb/{sv.id}"
+                if (sv and sv.has_thumb)
+                else (sv.thumbnail if sv else h.thumbnail)
+            )
+            qualities = (
+                [q for q, _ in sort_stream_qualities(sv.streams)]
+                if sv and sv.streams
+                else []
+            )
+            payload.append(
+                {
+                    "id": h.video_id,
+                    "name": h.name,
+                    "size_label": h.size_formatted or format_bytes(h.size),
+                    "quality": h.quality,
+                    "duration": h.duration,
+                    "thumbnail": thumb_url,
+                    "stream_qualities": qualities,
+                    "action": h.action,
+                }
+            )
+        return web.json_response({"ok": True, "total": total, "items": payload})
+
+    async def _handle_api_history_clear(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+        tg_user = self._extract_verified_user(body)
+        if tg_user is None or "id" not in tg_user:
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+
+        deleted = await self._db.clear_user_history(int(tg_user["id"]))
+        return web.json_response({"ok": True, "deleted": deleted})
 
     async def _handle_api_reward_bonus(self, request: web.Request) -> web.Response:
         try:

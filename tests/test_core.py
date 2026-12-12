@@ -213,6 +213,9 @@ class TestCoreLogic(unittest.TestCase):
         hub = _render_miniapp_home_html("TeraboxDownloaderZRBot")
         self.assertIn("TeraBox Video Hub", hub)
         self.assertIn("/miniapp/api/resolve-link", hub)
+        self.assertIn("/miniapp/api/history", hub)
+        self.assertIn("tabHistory", hub)
+        self.assertIn("shareVideoLink", hub)
         self.assertIn("Search saved videos", hub)
         self.assertIn("TeraboxDownloaderZRBot", hub)
         self.assertIn("https://libtl.com/sdk.js", hub)
@@ -226,7 +229,7 @@ class TestCoreLogic(unittest.TestCase):
         self.assertTrue(_looks_like_quota_exhausted("HTTP 429: Monthly limit reached"))
         self.assertFalse(_looks_like_quota_exhausted("Invalid TeraBox URL"))
 
-    def test_new_user_admin_notification_and_settings_toggle(self) -> None:
+    def _mocked_bot_modules(self):
         fake_pymongo = types.ModuleType("pymongo")
         fake_pymongo.AsyncMongoClient = MagicMock()
         fake_pymongo.ReturnDocument = SimpleNamespace(BEFORE="before", AFTER="after")
@@ -247,8 +250,10 @@ class TestCoreLogic(unittest.TestCase):
         fake_tl_channels.GetParticipantRequest = MagicMock()
         fake_tl_messages = types.ModuleType("telethon.tl.functions.messages")
         fake_tl_messages.ExportChatInviteRequest = MagicMock()
+        fake_utils = types.ModuleType("telethon.utils")
+        fake_utils.pack_bot_file_id = MagicMock(return_value="BAAC_TEST")
 
-        with patch.dict(
+        return patch.dict(
             sys.modules,
             {
                 "pymongo": fake_pymongo,
@@ -259,8 +264,12 @@ class TestCoreLogic(unittest.TestCase):
                 "telethon.tl.functions": fake_tl_funcs,
                 "telethon.tl.functions.channels": fake_tl_channels,
                 "telethon.tl.functions.messages": fake_tl_messages,
+                "telethon.utils": fake_utils,
             },
-        ):
+        )
+
+    def test_new_user_admin_notification_and_settings_toggle(self) -> None:
+        with self._mocked_bot_modules():
             from bot.database import BotSettings, UserRecord
             from bot.handlers_admin import _format_user_info_text, _render_settings_view
             from bot.handlers_user import _notify_admins_new_user
@@ -340,6 +349,195 @@ class TestCoreLogic(unittest.TestCase):
                 )
             )
             self.assertEqual(sent_calls, [])
+
+    def test_batch_ad_credits_cache_history_share_and_expiry(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        with self._mocked_bot_modules():
+            from bot.database import BotSettings, CachedFileRecord, HistoryRecord, UserRecord
+            from bot.handlers_user import (
+                _build_batch_view,
+                _build_history_view,
+                _process_single_file,
+                _video_special_link,
+                _video_telegram_share_url,
+                run_premium_expiry_check,
+            )
+            from bot.state import PendingBatch
+
+            # 1. Special share link
+            link = _video_special_link("@TestBot", "vid123")
+            self.assertEqual(link, "https://t.me/TestBot?start=vid_vid123")
+            share = _video_telegram_share_url(link, "Demo Movie")
+            self.assertIn("https://t.me/share/url?", share)
+            self.assertIn("vid_vid123", share)
+
+            # 2. Selective batch view + shortfall Watch Ad URL
+            settings = BotSettings(
+                upi_id="ok@upi",
+                upi_name="Pay",
+                premium_price_inr=50,
+                premium_days=30,
+                free_daily_limit=5,
+                free_max_file_size_mb=500,
+                premium_max_file_size_mb=2000,
+                force_join_channels=[],
+                file_caption="{file_name}",
+                auto_delete_seconds=0,
+                welcome_text="",
+                support_url="",
+                maintenance_mode=False,
+                ads_enabled=True,
+                monetag_zone_id="12472272",
+                bonus_per_ad=1,
+            )
+            user_low = UserRecord(
+                user_id=10,
+                username="u10",
+                first_name="U",
+                is_banned=False,
+                is_premium=False,
+                premium_until=None,
+                daily_count=4,  # 1 credit left
+                last_reset_date="2026-12-12",
+                total_downloads=4,
+                total_bytes=1000,
+            )
+            tb_files = parse_terabox_response(SAMPLE_RESPONSE).files  # 2 files
+            batch = PendingBatch(user_id=10, files=tb_files, terabox_url="https://1024terabox.com/s/xyz")
+            b_text, b_buttons = _build_batch_view(
+                settings, user_low, "tok1", batch, public_base_url="https://app.example.com"
+            )
+            self.assertIn("Selected:</b> 2/2", b_text)
+            self.assertIn("1</b> aur credit(s)", b_text)
+            flat_btns = [b for row in b_buttons for b in row]
+            self.assertTrue(
+                any(
+                    b.get("web_app", {}).get("url") == "https://app.example.com/miniapp?tab=account&need=1"
+                    for b in flat_btns
+                )
+            )
+            self.assertTrue(any(b.get("callback_data") == "dl:refresh:tok1:0" for b in flat_btns))
+
+            # Deselecting 1 file brings selected down to 1 -> matches 1 credit -> unlocks download button
+            batch.selected.remove(1)
+            b_text2, b_buttons2 = _build_batch_view(
+                settings, user_low, "tok1", batch, public_base_url="https://app.example.com"
+            )
+            self.assertNotIn("Credits Kam Hain", b_text2)
+            self.assertTrue(
+                any(b.get("callback_data") == "dl:batch:tok1" for row in b_buttons2 for b in row)
+            )
+
+            # 3. Instant Telegram file_id cache hit in _process_single_file (never hits download_file)
+            cached_rec = CachedFileRecord(
+                id="vid01",
+                terabox_url="https://1024terabox.com/s/xyz",
+                name=tb_files[0].name,
+                size=tb_files[0].size,
+                quality="1080p",
+                duration="01:11",
+                tg_file_id="BAACAgIAAxkDAA",
+                is_video=True,
+            )
+            fake_cache_state = SimpleNamespace(
+                bot_username="TestBot",
+                config=SimpleNamespace(download_dir=os.path.join(".", "tmp_dl"), xapiverse_api_url=""),
+                download_semaphore=asyncio.Semaphore(1),
+                bot_api=SimpleNamespace(
+                    send_cached_media=AsyncMock(return_value=777),
+                    edit_or_send=AsyncMock(),
+                ),
+                db=SimpleNamespace(
+                    get_settings=AsyncMock(return_value=settings),
+                    get_user=AsyncMock(return_value=user_low),
+                    get_cached_file=AsyncMock(return_value=cached_rec),
+                    make_video_id=MagicMock(return_value="vid01"),
+                    record_download=AsyncMock(),
+                    record_user_history=AsyncMock(),
+                ),
+            )
+            with patch("bot.handlers_user.download_file", side_effect=AssertionError("Must not download!")):
+                ok = asyncio.run(
+                    _process_single_file(
+                        MagicMock(),
+                        fake_cache_state,
+                        10,
+                        None,
+                        10,
+                        tb_files[0],
+                        99,
+                        terabox_url="https://1024terabox.com/s/xyz",
+                        video_id="vid01",
+                    )
+                )
+            self.assertTrue(ok)
+            fake_cache_state.bot_api.send_cached_media.assert_awaited_once()
+            fake_cache_state.db.record_user_history.assert_awaited_once()
+
+            # 4. User History renderer
+            hist_item = HistoryRecord(
+                id="10:vid01",
+                user_id=10,
+                video_id="vid01",
+                terabox_url="https://1024terabox.com/s/xyz",
+                name="demo_video.mp4",
+                size=1024,
+                size_formatted="1 KB",
+                quality="1080p",
+                duration="01:11",
+                thumbnail=None,
+                action="download",
+                updated_at=datetime.now(timezone.utc),
+            )
+            fake_hist_state = SimpleNamespace(
+                db=SimpleNamespace(list_user_history=AsyncMock(return_value=([hist_item], 1)))
+            )
+            h_text, h_buttons = asyncio.run(_build_history_view(fake_hist_state, user_low, page=1))
+            self.assertIn("demo_video.mp4", h_text)
+            self.assertTrue(
+                any(b.get("callback_data") == "usr:hopen:vid01" for row in h_buttons for b in row)
+            )
+
+            # 5. Premium Expiry Reminder + Expired notification
+            soon_user = UserRecord(
+                user_id=20,
+                username="u20",
+                first_name="Soon",
+                is_banned=False,
+                is_premium=True,
+                premium_until=datetime.now(timezone.utc) + timedelta(hours=20),
+                daily_count=0,
+                last_reset_date="2026-12-12",
+                total_downloads=1,
+                total_bytes=100,
+            )
+            expired_user = UserRecord(
+                user_id=21,
+                username="u21",
+                first_name="Exp",
+                is_banned=False,
+                is_premium=False,
+                premium_until=None,
+                daily_count=0,
+                last_reset_date="2026-12-12",
+                total_downloads=1,
+                total_bytes=100,
+                language="en",
+            )
+            fake_exp_state = SimpleNamespace(
+                bot_api=SimpleNamespace(send_message=AsyncMock(return_value=500)),
+                db=SimpleNamespace(
+                    get_settings=AsyncMock(return_value=settings),
+                    find_users_needing_expiry_reminder=AsyncMock(return_value=[soon_user]),
+                    mark_expiry_reminded=AsyncMock(),
+                    expire_due_premium_users=AsyncMock(return_value=[expired_user]),
+                ),
+            )
+            reminded_cnt, exp_cnt = asyncio.run(run_premium_expiry_check(fake_exp_state))
+            self.assertEqual((reminded_cnt, exp_cnt), (1, 1))
+            self.assertEqual(fake_exp_state.bot_api.send_message.await_count, 2)
+            fake_exp_state.db.mark_expiry_reminded.assert_awaited_once()
 
 
 if __name__ == "__main__":

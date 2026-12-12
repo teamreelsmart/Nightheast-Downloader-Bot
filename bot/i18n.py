@@ -144,6 +144,41 @@ _STRINGS: dict[str, dict[str, str]] = {
         "folder_hint": "Details dekhne ya download karne ke liye file choose karein:",
         "cancelled": "❌ Action cancelled.",
         "autodel_footer": "\n\n⏳ <i>Note: Ye file {time_label} me chat se auto-delete ho jayegi.</i>",
+        "btn_history": "📜 My History",
+        "btn_share_video": "🔗 Share Link",
+        "btn_send_share": "📤 Share on Telegram",
+        "btn_select_all": "☑️ Select All",
+        "btn_clear_sel": "⬜ Clear",
+        "btn_dl_selected": "⬇️ Download Selected ({count})",
+        "btn_watch_ads_batch": "🎬 Watch Ad (+{bonus} Credit | Need {shortfall})",
+        "btn_refresh_credits": "🔄 Refresh Credits",
+        "btn_renew_now": "💎 Renew Now (₹{price})",
+        "btn_clear_history": "🗑 Clear History",
+        "history_title": "Watch & Download History",
+        "history_empty": "Abhi aapki koi watch ya download history nahi hai.\nKoi bhi TeraBox link bhejein ya Mini App me videos dekhein!",
+        "history_cleared": "✅ Aapki history clear ho gayi hai.",
+        "batch_credit_line": "💳 <b>Credits Available:</b> {credits} | <b>Selected:</b> {selected}/{total}",
+        "batch_shortfall_note": "\n⚠️ <b>Credits Kam Hain:</b> Selected <b>{selected}</b> files ke liye <b>{shortfall}</b> aur credit(s) chahiye (~{ads_needed} ad).\n<i>Ads dekh kar credits earn karein ya neeche kam files select karein.</i>",
+        "batch_none_selected": "Kripya kam se kam 1 file select karein.",
+        "share_link_card": (
+            "🔗 <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🎬 <b>File:</b> <code>{name}</code>\n\n"
+            "👇 Is special link ko copy ya kisi ke bhi saath share karein — link kholne par direct yahi video open hogi:\n"
+            "<code>{url}</code>"
+        ),
+        "prem_expiring_soon": (
+            "⏰ <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Aapka 💎 <b>Premium Plan</b> <b>{expiry}</b> ko expire hone wala hai!\n\n"
+            "Unlimited downloads &amp; 2 GB limit continue rakhne ke liye abhi renew karein."
+        ),
+        "prem_expired_notice": (
+            "🔔 <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Aapka 💎 <b>Premium Plan</b> aaj expire ho gaya hai aur account ab Free plan par hai.\n\n"
+            "Wapas Unlimited downloads paane ke liye neeche <b>Renew Now</b> dabayein!"
+        ),
     },
     "en": {
         "btn_premium": "💎 Premium (₹{price})",
@@ -277,6 +312,41 @@ _STRINGS: dict[str, dict[str, str]] = {
         "folder_hint": "Choose a file to inspect details & download:",
         "cancelled": "❌ Action cancelled.",
         "autodel_footer": "\n\n⏳ <i>Note: This file will auto-delete from chat in {time_label}.</i>",
+        "btn_history": "📜 My History",
+        "btn_share_video": "🔗 Share Link",
+        "btn_send_share": "📤 Share on Telegram",
+        "btn_select_all": "☑️ Select All",
+        "btn_clear_sel": "⬜ Clear",
+        "btn_dl_selected": "⬇️ Download Selected ({count})",
+        "btn_watch_ads_batch": "🎬 Watch Ad (+{bonus} Credit | Need {shortfall})",
+        "btn_refresh_credits": "🔄 Refresh Credits",
+        "btn_renew_now": "💎 Renew Now (₹{price})",
+        "btn_clear_history": "🗑 Clear History",
+        "history_title": "Watch & Download History",
+        "history_empty": "You have no watch or download history yet.\nSend any TeraBox link or watch videos in the Mini App!",
+        "history_cleared": "✅ Your history has been cleared.",
+        "batch_credit_line": "💳 <b>Credits Available:</b> {credits} | <b>Selected:</b> {selected}/{total}",
+        "batch_shortfall_note": "\n⚠️ <b>Insufficient Credits:</b> Selected <b>{selected}</b> file(s) need <b>{shortfall}</b> more credit(s) (~{ads_needed} ad).\n<i>Watch ads to earn credits or deselect some files below.</i>",
+        "batch_none_selected": "Please select at least 1 file.",
+        "share_link_card": (
+            "🔗 <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🎬 <b>File:</b> <code>{name}</code>\n\n"
+            "👇 Copy or share this special link with anyone — opening it jumps directly to this video:\n"
+            "<code>{url}</code>"
+        ),
+        "prem_expiring_soon": (
+            "⏰ <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Your 💎 <b>Premium Plan</b> will expire on <b>{expiry}</b>!\n\n"
+            "Renew now to keep Unlimited downloads &amp; 2 GB file limit uninterrupted."
+        ),
+        "prem_expired_notice": (
+            "🔔 <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Your 💎 <b>Premium Plan</b> has expired today and your account is now on the Free plan.\n\n"
+            "Tap <b>Renew Now</b> below to restore Unlimited downloads anytime!"
+        ),
     },
 }
 

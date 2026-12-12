@@ -17,7 +17,12 @@ class PendingBatch:
     user_id: int
     files: list[TeraBoxFile]
     terabox_url: str = ""
+    selected: set[int] = field(default_factory=set)
     created_at: float = field(default_factory=time.monotonic)
+
+    def __post_init__(self) -> None:
+        if not self.selected and self.files:
+            self.selected = set(range(len(self.files)))
 
 
 @dataclass

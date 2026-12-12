@@ -18,7 +18,11 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
   - **UPI ID & Payee Name**, **Premium Price & Days**, **Free/Premium Limits**, **Force-Join Channels**, **Welcome Text**, **Support URL**, **Maintenance Mode**
   - **Broadcast** to all non-banned users
 - **Mini App Lowest-Quality Stream Player**: When a free user's daily download limit ends, serves a Telegram Mini App (`web_app`) button playing the lowest-quality `fast_stream_url` with `hls.js`.
-- **₹50 / 1 Month UPI QR Premium Flow**: Generates a `₹50` UPI QR PNG (`tn=<user_id>`) using pure-Python `segno`, collects payment screenshots, and forwards them to admins with 1-tap **Approve / Reject** buttons.
+- **₹50 / 1 Month UPI QR Premium + Expiry Reminders**: Generates a `₹50` UPI QR PNG (`tn=<user_id>`) using pure-Python `segno`, collects payment screenshots with 1-tap **Approve / Reject** buttons, and automatically sends 48h expiry reminders & renewal alerts.
+- **Instant Telegram `file_id` Caching**: Already-uploaded files are cached in MongoDB (`cached_files`) so repeat downloads send in <1s without re-downloading or burning server bandwidth.
+- **Selective Batch Folder Downloads + Ad Credits**: Multi-file folders support `✅/⬜` file toggles; if free credits are short for selected files, users can deselect files or earn credits via Monetag ads and refresh live.
+- **Watch & Download History + Special Shareable Links**: `/history` and the Mini App **History** tab track personal watches/downloads, and every video has a special `?start=vid_<id>` link with 1-tap sharing.
+- **First-Time New User Admin Alerts**: Admins receive instant notifications when new users start the bot (with a live toggle in `/admin` → Customize Bot).
 
 ## Project Structure
 ```text
@@ -68,6 +72,7 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
 ### User Commands
 - `/start` — Open main menu
 - `/profile` (or `/myplan`, `/status`) — View profile, plan, daily quota, and switch language
+- `/history` — View & replay personal watch/download history
 - `/language` — Switch between English and Hinglish
 - `/premium` — View ₹50 / 1 Month plan and buy via UPI QR
 - `/cancel` — Cancel current prompt

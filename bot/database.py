@@ -96,6 +96,7 @@ class UserRecord:
     language: str = "hinglish"
     bonus_downloads: int = 0
     ads_watched_today: int = 0
+    expiry_reminded_until: str = ""
 
 
 @dataclass
@@ -162,6 +163,37 @@ class PaymentRequestRecord:
 
 
 @dataclass
+class CachedFileRecord:
+    id: str
+    terabox_url: str
+    name: str
+    size: int
+    quality: str
+    duration: str | None
+    tg_file_id: str
+    is_video: bool
+    backup_chat_id: int | str | None = None
+    backup_message_id: int | None = None
+    created_at: datetime | None = None
+
+
+@dataclass
+class HistoryRecord:
+    id: str
+    user_id: int
+    video_id: str
+    terabox_url: str
+    name: str
+    size: int
+    size_formatted: str
+    quality: str
+    duration: str | None
+    thumbnail: str | None
+    action: str
+    updated_at: datetime
+
+
+@dataclass
 class BotStats:
     total_users: int
     active_today: int
@@ -203,6 +235,10 @@ class Database:
         await self._db.stream_tokens.create_index("expires_at", expireAfterSeconds=0)
         await self._db.payment_requests.create_index([("user_id", 1), ("status", 1)])
         await self._db.saved_videos.create_index([("created_at", -1)])
+        await self._db.saved_videos.create_index("terabox_url")
+        await self._db.cached_files.create_index("terabox_url")
+        await self._db.user_history.create_index([("user_id", 1), ("updated_at", -1)])
+        await self._db.users.create_index([("is_premium", 1), ("premium_until", 1)])
 
         await self._db.settings.update_one(
             {"_id": "bot_config"},
@@ -225,7 +261,7 @@ class Database:
                     "monetag_zone_id": default_monetag_zone_id,
                     "monetag_format": "interstitial",
                     "bonus_per_ad": 1,
-                    "max_bonus_ads_per_day": 5,
+                    "max_bonus_ads_per_day": 20,
                     "log_channel_id": default_log_channel_id,
                     "stream_cache_minutes": 60,
                     "auto_rotate_keys": True,
@@ -282,7 +318,11 @@ class Database:
             monetag_zone_id=str(doc.get("monetag_zone_id") or "12472272"),
             monetag_format=str(doc.get("monetag_format") or "interstitial"),
             bonus_per_ad=max(1, int(doc.get("bonus_per_ad") or 1)),
-            max_bonus_ads_per_day=max(1, int(doc.get("max_bonus_ads_per_day") or 5)),
+            max_bonus_ads_per_day=(
+                max(0, int(doc["max_bonus_ads_per_day"]))
+                if doc.get("max_bonus_ads_per_day") is not None
+                else 20
+            ),
             log_channel_id=str(doc.get("log_channel_id") or ""),
             stream_cache_minutes=max(0, int(doc.get("stream_cache_minutes", 60))),
             auto_rotate_keys=bool(doc.get("auto_rotate_keys", True)),
@@ -320,6 +360,7 @@ class Database:
             language=lang,
             bonus_downloads=int(doc.get("bonus_downloads", 0)),
             ads_watched_today=int(doc.get("ads_watched_today", 0)),
+            expiry_reminded_until=str(doc.get("expiry_reminded_until") or ""),
         )
 
     async def _refresh_user_doc(self, doc: dict[str, Any]) -> UserRecord:
@@ -476,16 +517,17 @@ class Database:
     async def grant_ad_bonus(
         self, user_id: int, bonus_amount: int, max_ads_per_day: int
     ) -> tuple[bool, UserRecord]:
-        """Grant bonus download credits after watching a rewarded ad."""
+        """Grant bonus download credits after watching a rewarded ad (`0` = unlimited)."""
         user = await self.upsert_user(user_id)
-        if user.ads_watched_today >= max_ads_per_day:
+        unlimited = max_ads_per_day <= 0
+        if (not unlimited) and user.ads_watched_today >= max_ads_per_day:
             return False, user
         now = _utc_now()
+        query: dict[str, Any] = {"_id": user_id}
+        if not unlimited:
+            query["ads_watched_today"] = {"$lt": max_ads_per_day}
         doc = await self.db.users.find_one_and_update(
-            {
-                "_id": user_id,
-                "ads_watched_today": {"$lt": max_ads_per_day},
-            },
+            query,
             {
                 "$inc": {
                     "bonus_downloads": max(1, bonus_amount),
@@ -500,6 +542,67 @@ class Database:
             assert latest is not None
             return False, latest
         return True, self._doc_to_user(doc)
+
+    async def find_users_needing_expiry_reminder(
+        self, within_hours: int = 48
+    ) -> list[UserRecord]:
+        """Return premium users whose plan expires within `within_hours` and haven't been reminded yet."""
+        now = _utc_now()
+        horizon = now + timedelta(hours=within_hours)
+        cursor = self.db.users.find(
+            {
+                "is_premium": True,
+                "is_banned": {"$ne": True},
+                "premium_until": {"$gt": now, "$lte": horizon},
+            }
+        )
+        docs = await cursor.to_list(length=None)
+        results: list[UserRecord] = []
+        for doc in docs:
+            user = self._doc_to_user(doc)
+            if user.premium_until is None:
+                continue
+            until_key = user.premium_until.strftime("%Y-%m-%d")
+            if user.expiry_reminded_until != until_key:
+                results.append(user)
+        return results
+
+    async def mark_expiry_reminded(self, user_id: int, until_key: str) -> None:
+        await self.db.users.update_one(
+            {"_id": user_id},
+            {"$set": {"expiry_reminded_until": until_key, "updated_at": _utc_now()}},
+        )
+
+    async def expire_due_premium_users(self) -> list[UserRecord]:
+        """Downgrade users whose `premium_until` has passed and return them for notification."""
+        now = _utc_now()
+        cursor = self.db.users.find(
+            {
+                "is_premium": True,
+                "premium_until": {"$ne": None, "$lte": now},
+            }
+        )
+        docs = await cursor.to_list(length=None)
+        expired_users: list[UserRecord] = []
+        for doc in docs:
+            updated = await self.db.users.find_one_and_update(
+                {
+                    "_id": doc["_id"],
+                    "is_premium": True,
+                    "premium_until": {"$ne": None, "$lte": now},
+                },
+                {
+                    "$set": {
+                        "is_premium": False,
+                        "premium_until": None,
+                        "updated_at": now,
+                    }
+                },
+                return_document=ReturnDocument.AFTER,
+            )
+            if updated is not None:
+                expired_users.append(self._doc_to_user(updated))
+        return expired_users
 
     async def get_all_non_banned_user_ids(self) -> list[int]:
         cursor = self.db.users.find({"is_banned": {"$ne": True}}, {"_id": 1})
@@ -957,6 +1060,162 @@ class Database:
             projection={"thumb_b64": 0},
         )
         return self._doc_to_saved_video(doc) if doc else None
+
+    # ------------------------------------------------------------------
+    # Instant Telegram File Cache (file_id / archive copy reuse)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _cached_file_key(terabox_url: str, name: str, size: int = 0) -> str:
+        if terabox_url:
+            return Database.make_video_id(terabox_url, name)
+        return hashlib.sha1(f"{name}|{size}".encode("utf-8")).hexdigest()[:16]
+
+    def _doc_to_cached_file(self, doc: dict[str, Any]) -> CachedFileRecord:
+        return CachedFileRecord(
+            id=str(doc["_id"]),
+            terabox_url=str(doc.get("terabox_url") or ""),
+            name=str(doc.get("name") or ""),
+            size=int(doc.get("size") or 0),
+            quality=str(doc.get("quality") or ""),
+            duration=doc.get("duration"),
+            tg_file_id=str(doc.get("tg_file_id") or ""),
+            is_video=bool(doc.get("is_video", True)),
+            backup_chat_id=doc.get("backup_chat_id"),
+            backup_message_id=doc.get("backup_message_id"),
+            created_at=_ensure_utc(doc.get("created_at")),
+        )
+
+    async def save_cached_file(
+        self,
+        *,
+        terabox_url: str,
+        name: str,
+        size: int,
+        quality: str,
+        duration: str | None,
+        tg_file_id: str,
+        is_video: bool,
+        backup_chat_id: int | str | None = None,
+        backup_message_id: int | None = None,
+    ) -> CachedFileRecord:
+        key = self._cached_file_key(terabox_url, name, size)
+        now = _utc_now()
+        set_doc: dict[str, Any] = {
+            "terabox_url": terabox_url,
+            "name": name,
+            "size": int(size),
+            "quality": quality,
+            "duration": duration,
+            "tg_file_id": tg_file_id,
+            "is_video": bool(is_video),
+            "created_at": now,
+        }
+        if backup_chat_id is not None and backup_message_id is not None:
+            set_doc["backup_chat_id"] = backup_chat_id
+            set_doc["backup_message_id"] = int(backup_message_id)
+
+        doc = await self.db.cached_files.find_one_and_update(
+            {"_id": key},
+            {"$set": set_doc},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        return self._doc_to_cached_file(doc)
+
+    async def get_cached_file(
+        self, terabox_url: str, name: str, size: int = 0
+    ) -> CachedFileRecord | None:
+        key = self._cached_file_key(terabox_url, name, size)
+        doc = await self.db.cached_files.find_one({"_id": key})
+        if doc is None:
+            return None
+        return self._doc_to_cached_file(doc)
+
+    async def delete_cached_file(
+        self, terabox_url: str, name: str, size: int = 0
+    ) -> None:
+        key = self._cached_file_key(terabox_url, name, size)
+        await self.db.cached_files.delete_one({"_id": key})
+
+    # ------------------------------------------------------------------
+    # Per-User Watch & Download History
+    # ------------------------------------------------------------------
+
+    def _doc_to_history(self, doc: dict[str, Any]) -> HistoryRecord:
+        return HistoryRecord(
+            id=str(doc["_id"]),
+            user_id=int(doc["user_id"]),
+            video_id=str(doc["video_id"]),
+            terabox_url=str(doc.get("terabox_url") or ""),
+            name=str(doc.get("name") or ""),
+            size=int(doc.get("size") or 0),
+            size_formatted=str(doc.get("size_formatted") or ""),
+            quality=str(doc.get("quality") or "HD"),
+            duration=doc.get("duration"),
+            thumbnail=doc.get("thumbnail"),
+            action=str(doc.get("action") or "watch"),
+            updated_at=_ensure_utc(doc.get("updated_at")) or _utc_now(),
+        )
+
+    async def record_user_history(
+        self,
+        *,
+        user_id: int,
+        video_id: str,
+        terabox_url: str,
+        name: str,
+        size: int,
+        size_formatted: str,
+        quality: str,
+        duration: str | None,
+        thumbnail: str | None,
+        action: str = "watch",
+    ) -> None:
+        if user_id <= 0 or not video_id:
+            return
+        hist_id = f"{user_id}:{video_id}"
+        now = _utc_now()
+        await self.db.user_history.update_one(
+            {"_id": hist_id},
+            {
+                "$set": {
+                    "user_id": user_id,
+                    "video_id": video_id,
+                    "terabox_url": terabox_url,
+                    "name": name,
+                    "size": int(size),
+                    "size_formatted": size_formatted,
+                    "quality": quality or "HD",
+                    "duration": duration,
+                    "thumbnail": thumbnail,
+                    "action": action,
+                    "updated_at": now,
+                }
+            },
+            upsert=True,
+        )
+
+    async def list_user_history(
+        self, user_id: int, page: int = 1, per_page: int = 8
+    ) -> tuple[list[HistoryRecord], int]:
+        page = max(1, page)
+        per_page = max(1, min(30, per_page))
+        filt = {"user_id": user_id}
+        total = await self.db.user_history.count_documents(filt)
+        skip = (page - 1) * per_page
+        cursor = (
+            self.db.user_history.find(filt)
+            .sort([("updated_at", -1)])
+            .skip(skip)
+            .limit(per_page)
+        )
+        docs = await cursor.to_list(length=per_page)
+        return [self._doc_to_history(d) for d in docs], total
+
+    async def clear_user_history(self, user_id: int) -> int:
+        res = await self.db.user_history.delete_many({"user_id": user_id})
+        return int(res.deleted_count)
 
     # ------------------------------------------------------------------
     # Aggregated Statistics

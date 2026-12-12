@@ -310,6 +310,9 @@ def _render_ads_view(
     }
     fmt_str = fmt_labels.get(settings.monetag_format, fmt_labels["interstitial"])
 
+    max_ads_str = (
+        "Unlimited" if settings.max_bonus_ads_per_day <= 0 else f"Max {settings.max_bonus_ads_per_day}"
+    )
     text = (
         f"📺 <b>{small_caps('Monetag Ads Settings')}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n"
@@ -317,7 +320,7 @@ def _render_ads_view(
         f"🔑 <b>Zone ID:</b> <code>{escape(zone_str)}</code>\n"
         f"🎯 <b>Ad Format:</b> {escape(fmt_str)}\n"
         f"🎁 <b>Reward:</b> +{settings.bonus_per_ad} download / ad "
-        f"(Max {settings.max_bonus_ads_per_day} ads/day)\n\n"
+        f"({max_ads_str} ads/day)\n\n"
         f"🌐 <b>Mini App URL (BotFather &amp; Monetag):</b>\n<code>{escape(miniapp_url)}</code>"
     )
     buttons = [
@@ -860,7 +863,7 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
                 raise events.StopPropagation
             settings = await state.db.update_settings(
                 bonus_per_ad=max(1, int(parts[0])),
-                max_bonus_ads_per_day=max(1, int(parts[1])),
+                max_bonus_ads_per_day=max(0, int(parts[1])),
             )
             a_text, a_buttons = _render_ads_view(
                 settings, state.config.public_base_url

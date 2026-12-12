@@ -207,6 +207,84 @@ class BotApiClient:
         )
         return bool(res.get("ok"))
 
+    async def edit_message_reply_markup(
+        self,
+        chat_id: int,
+        message_id: int,
+        buttons: list[list[dict[str, Any]]] | None = None,
+    ) -> bool:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "reply_markup": {"inline_keyboard": buttons or []},
+        }
+        res = await self._post_json("editMessageReplyMarkup", payload)
+        return bool(res.get("ok"))
+
+    async def send_cached_media(
+        self,
+        chat_id: int,
+        *,
+        file_id: str,
+        is_video: bool = True,
+        caption: str = "",
+        buttons: list[list[dict[str, Any]]] | None = None,
+        parse_mode: str = "HTML",
+        reply_to_message_id: int | None = None,
+    ) -> int | None:
+        """Send an already-uploaded Telegram `file_id` instantly (zero server upload)."""
+        method = "sendVideo" if is_video else "sendDocument"
+        media_key = "video" if is_video else "document"
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            media_key: file_id,
+            "caption": caption,
+            "parse_mode": parse_mode,
+        }
+        if is_video:
+            payload["supports_streaming"] = True
+        if reply_to_message_id:
+            payload["reply_parameters"] = {"message_id": reply_to_message_id}
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+
+        res = await self._post_json(method, payload)
+        if not res.get("ok"):
+            logger.warning("%s (cached file_id) failed: %s", method, res.get("description"))
+            return None
+        return res["result"]["message_id"]
+
+    async def copy_message(
+        self,
+        chat_id: int | str,
+        *,
+        from_chat_id: int | str,
+        message_id: int,
+        caption: str | None = None,
+        buttons: list[list[dict[str, Any]]] | None = None,
+        parse_mode: str = "HTML",
+        reply_to_message_id: int | None = None,
+    ) -> int | None:
+        """Copy an existing Telegram message with optional new caption/buttons."""
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "from_chat_id": from_chat_id,
+            "message_id": message_id,
+        }
+        if caption is not None:
+            payload["caption"] = caption
+            payload["parse_mode"] = parse_mode
+        if reply_to_message_id:
+            payload["reply_parameters"] = {"message_id": reply_to_message_id}
+        if buttons:
+            payload["reply_markup"] = {"inline_keyboard": buttons}
+
+        res = await self._post_json("copyMessage", payload)
+        if not res.get("ok"):
+            logger.warning("copyMessage failed: %s", res.get("description"))
+            return None
+        return res["result"]["message_id"]
+
     async def edit_or_send(
         self,
         chat_id: int,
