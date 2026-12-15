@@ -64,6 +64,7 @@ class ProgressTracker:
         self._stage_title = stage_title
         self._start_time = time.monotonic()
         self._last_edit_time = 0.0
+        self._last_text = ""
 
     def build_text(self, current: int, total: int) -> str:
         elapsed = max(0.001, time.monotonic() - self._start_time)

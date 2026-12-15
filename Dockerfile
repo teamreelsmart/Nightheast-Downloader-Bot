@@ -4,9 +4,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-# Install ffmpeg/ffprobe for video metadata, +faststart remux, and thumbnails
+# Install ffmpeg/ffprobe for video metadata, +faststart remux, thumbnails, and aria2 for multi-connection fast downloads
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ffmpeg && \
+    apt-get install -y --no-install-recommends ffmpeg aria2 && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

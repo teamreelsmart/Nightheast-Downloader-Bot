@@ -101,6 +101,38 @@ async def probe_video(video_path: Path) -> VideoMetadata:
     )
 
 
+def is_mp4_faststart(file_path: Path) -> bool:
+    """Return True if an MP4 file already places the `moov` atom before `mdat`."""
+    try:
+        file_size = file_path.stat().st_size
+        with file_path.open("rb") as fp:
+            offset = 0
+            while offset + 8 <= file_size:
+                fp.seek(offset)
+                header = fp.read(8)
+                if len(header) < 8:
+                    break
+                atom_size = int.from_bytes(header[:4], "big")
+                atom_type = header[4:8]
+                if atom_type == b"moov":
+                    return True
+                if atom_type == b"mdat":
+                    return False
+                if atom_size == 1:
+                    ext = fp.read(8)
+                    if len(ext) < 8:
+                        break
+                    atom_size = int.from_bytes(ext, "big")
+                elif atom_size == 0:
+                    break
+                if atom_size < 8:
+                    break
+                offset += atom_size
+    except OSError:
+        return False
+    return False
+
+
 async def prepare_streamable_video(
     video_path: Path, meta: VideoMetadata
 ) -> Path:
@@ -112,6 +144,9 @@ async def prepare_streamable_video(
     )
 
     if not can_copy_to_mp4 and suffix != ".mp4":
+        return video_path
+
+    if suffix == ".mp4" and can_copy_to_mp4 and is_mp4_faststart(video_path):
         return video_path
 
     out_path = video_path.with_name(f"{video_path.stem}_stream.mp4")

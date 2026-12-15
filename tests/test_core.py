@@ -14,11 +14,19 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlencode
 
+from pathlib import Path
+import tempfile
 from bot.bot_api import btn_cb, btn_webapp, strip_button_styles
 from bot.config import load_config
-from bot.downloader import sanitize_filename
+from bot.downloader import (
+    SlowDownloadError,
+    download_file,
+    parse_aria2_progress,
+    sanitize_filename,
+)
 from bot.fonts import render_file_caption, small_caps
 from bot.i18n import normalize_lang, t
+from bot.media import is_mp4_faststart
 from bot.progress import format_bytes, format_duration, render_progress_bar
 from bot.qr_payment import build_upi_uri
 from bot.terabox_api import (
@@ -538,6 +546,317 @@ class TestCoreLogic(unittest.TestCase):
             self.assertEqual((reminded_cnt, exp_cnt), (1, 1))
             self.assertEqual(fake_exp_state.bot_api.send_message.await_count, 2)
             fake_exp_state.db.mark_expiry_reminded.assert_awaited_once()
+
+    def test_aria2_progress_parser_and_mp4_faststart(self) -> None:
+        self.assertEqual(
+            parse_aria2_progress("[#abc123 12.5MiB/100MiB(12%) CN:16 DL:6.2MiB ETA:14s]"),
+            (int(12.5 * 1024 * 1024), 100 * 1024 * 1024),
+        )
+        self.assertEqual(
+            parse_aria2_progress("1048576B/10485760B(10%) CN:16"),
+            (1048576, 10485760),
+        )
+        self.assertIsNone(parse_aria2_progress("Download complete"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fast_mp4 = Path(tmp) / "fast.mp4"
+            fast_mp4.write_bytes(
+                b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00"
+                b"\x00\x00\x00\x0cmoovabcd"
+                b"\x00\x00\x00\x0cmdat1234"
+            )
+            self.assertTrue(is_mp4_faststart(fast_mp4))
+
+            slow_mp4 = Path(tmp) / "slow.mp4"
+            slow_mp4.write_bytes(
+                b"\x00\x00\x00\x10ftypisom\x00\x00\x00\x00"
+                b"\x00\x00\x00\x0cmdat1234"
+                b"\x00\x00\x00\x0cmoovabcd"
+            )
+            self.assertFalse(is_mp4_faststart(slow_mp4))
+
+    def test_parallel_range_and_single_stream_download(self) -> None:
+        import bot.downloader as dl_mod
+
+        payload = os.urandom(6 * 1024 * 1024 + 12345)  # ~6 MB
+        range_requests = 0
+
+        class _FakeContent:
+            def __init__(self, data: bytes) -> None:
+                self._data = data
+
+            async def iter_chunked(self, size: int):
+                for i in range(0, len(self._data), size):
+                    yield self._data[i : i + size]
+
+        class _FakeResp:
+            def __init__(
+                self, status: int, url: str, headers: dict[str, str], body: bytes = b""
+            ) -> None:
+                self.status = status
+                self.url = url
+                self.headers = headers
+                self.content_length = int(headers.get("Content-Length", len(body))) if (headers.get("Content-Length") or body) else None
+                self.content = _FakeContent(body)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class _FakeSession:
+            def __init__(self, *args, **kwargs) -> None:
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def head(self, url: str, **kwargs):
+                if url.endswith("/range.bin"):
+                    return _FakeResp(
+                        200,
+                        url,
+                        {"Content-Length": str(len(payload)), "Accept-Ranges": "bytes"},
+                    )
+                return _FakeResp(405, url, {})
+
+            def get(self, url: str, headers: dict[str, str] | None = None, **kwargs):
+                nonlocal range_requests
+                hdrs = headers or {}
+                if url.endswith("/range.bin"):
+                    range_hdr = hdrs.get("Range", "")
+                    if range_hdr.startswith("bytes="):
+                        range_requests += 1
+                        start_s, end_s = range_hdr[6:].split("-", maxsplit=1)
+                        start = int(start_s)
+                        end = min(int(end_s) if end_s else len(payload) - 1, len(payload) - 1)
+                        chunk = payload[start : end + 1]
+                        return _FakeResp(
+                            206,
+                            url,
+                            {
+                                "Content-Length": str(len(chunk)),
+                                "Content-Range": f"bytes {start}-{end}/{len(payload)}",
+                                "Accept-Ranges": "bytes",
+                            },
+                            chunk,
+                        )
+                    return _FakeResp(
+                        200,
+                        url,
+                        {"Content-Length": str(len(payload)), "Accept-Ranges": "bytes"},
+                        payload,
+                    )
+                return _FakeResp(
+                    200,
+                    url,
+                    {"Content-Length": "102400"},
+                    payload[:102400],
+                )
+
+        fake_aiohttp = SimpleNamespace(
+            ClientSession=_FakeSession,
+            ClientTimeout=lambda **kw: kw,
+            TCPConnector=lambda **kw: kw,
+        )
+
+        async def _run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                progress_events: list[tuple[int, int]] = []
+
+                async def cb(done: int, total: int) -> None:
+                    progress_events.append((done, total))
+
+                with (
+                    patch.object(dl_mod, "aiohttp", fake_aiohttp),
+                    patch("bot.downloader.shutil.which", return_value=None),
+                ):
+                    out1 = await download_file(
+                        "https://cdn.example/range.bin",
+                        tmp_dir,
+                        "range.bin",
+                        connections=4,
+                        progress_cb=cb,
+                    )
+                    self.assertEqual(out1.read_bytes(), payload)
+                    self.assertGreaterEqual(range_requests, 2)
+                    self.assertEqual(progress_events[-1], (len(payload), len(payload)))
+
+                    out2 = await download_file(
+                        "https://cdn.example/single.bin",
+                        tmp_dir,
+                        "single.bin",
+                        connections=4,
+                    )
+                    self.assertEqual(out2.read_bytes(), payload[:102400])
+
+                    with self.assertRaises(SlowDownloadError):
+                        await download_file(
+                            "https://cdn.example/range.bin",
+                            tmp_dir,
+                            "slow_check.bin",
+                            connections=2,
+                            min_speed_bps=10**12,
+                            speed_grace_seconds=0.0,
+                        )
+
+        asyncio.run(_run())
+
+    def test_slow_download_fallback_to_hls_and_fast_button(self) -> None:
+        with self._mocked_bot_modules():
+            from bot.database import BotSettings, UserRecord
+            from bot.handlers_user import _process_single_file, _send_file_preview
+
+            settings = BotSettings(
+                upi_id="",
+                upi_name="Pay",
+                premium_price_inr=50,
+                premium_days=30,
+                free_daily_limit=5,
+                free_max_file_size_mb=500,
+                premium_max_file_size_mb=2000,
+                force_join_channels=[],
+                file_caption="{file_name}",
+                auto_delete_seconds=0,
+                welcome_text="",
+                support_url="",
+                maintenance_mode=False,
+            )
+            user = UserRecord(
+                user_id=77,
+                username="u77",
+                first_name="U",
+                is_banned=False,
+                is_premium=False,
+                premium_until=None,
+                daily_count=0,
+                last_reset_date="2026-12-12",
+                total_downloads=0,
+                total_bytes=0,
+            )
+            tb_file = parse_terabox_response(SAMPLE_RESPONSE).files[0]
+
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                hls_out = tmp_path / "sample_1080p.mp4"
+                hls_out.write_bytes(b"fake_mp4_data")
+
+                sent_buttons: list[list[dict]] = []
+
+                async def fake_edit_or_send(
+                    chat_id, text, message_id=None, buttons=None
+                ):
+                    if buttons:
+                        sent_buttons.extend(buttons)
+                    return 101
+
+                fake_state = SimpleNamespace(
+                    bot_username="TestBot",
+                    config=SimpleNamespace(
+                        download_dir=tmp_path,
+                        xapiverse_api_url="",
+                        public_base_url="",
+                    ),
+                    download_semaphore=asyncio.Semaphore(1),
+                    bot_api=SimpleNamespace(
+                        edit_or_send=AsyncMock(side_effect=fake_edit_or_send),
+                        edit_message_text=AsyncMock(),
+                        edit_message_reply_markup=AsyncMock(),
+                        send_photo=AsyncMock(return_value=None),
+                    ),
+                    db=SimpleNamespace(
+                        get_settings=AsyncMock(return_value=settings),
+                        get_user=AsyncMock(return_value=user),
+                        get_cached_file=AsyncMock(return_value=None),
+                        delete_cached_file=AsyncMock(),
+                        save_cached_file=AsyncMock(),
+                        make_video_id=MagicMock(return_value="vid_fast"),
+                        record_download=AsyncMock(),
+                        record_user_history=AsyncMock(),
+                    ),
+                )
+
+                asyncio.run(
+                    _send_file_preview(
+                        fake_state,
+                        77,
+                        user,
+                        settings,
+                        "tok_fast",
+                        0,
+                        tb_file,
+                        terabox_url="https://1024terabox.com/s/xyz",
+                    )
+                )
+                flat_cbs = [
+                    b.get("callback_data") for row in sent_buttons for b in row
+                ]
+                self.assertIn("dl:one:tok_fast:0", flat_cbs)
+                self.assertIn("dl:fast:tok_fast:0", flat_cbs)
+
+                fake_client = SimpleNamespace(
+                    send_file=AsyncMock(return_value=SimpleNamespace(id=555, media=None))
+                )
+                with (
+                    patch(
+                        "bot.handlers_user.download_file",
+                        side_effect=SlowDownloadError("too slow"),
+                    ),
+                    patch(
+                        "bot.handlers_user.download_hls_video",
+                        new=AsyncMock(return_value=hls_out),
+                    ) as mock_hls,
+                    patch(
+                        "bot.handlers_user.probe_video",
+                        new=AsyncMock(
+                            return_value=SimpleNamespace(
+                                duration=71,
+                                width=1280,
+                                height=720,
+                                video_codec="h264",
+                                audio_codec="aac",
+                            )
+                        ),
+                    ),
+                    patch(
+                        "bot.handlers_user.prepare_streamable_video",
+                        new=AsyncMock(return_value=hls_out),
+                    ),
+                    patch(
+                        "bot.handlers_user.prepare_thumbnail",
+                        new=AsyncMock(return_value=None),
+                    ),
+                    patch(
+                        "bot.handlers_user.download_thumbnail",
+                        new=AsyncMock(return_value=None),
+                    ),
+                ):
+                    ok = asyncio.run(
+                        _process_single_file(
+                            fake_client,
+                            fake_state,
+                            77,
+                            None,
+                            77,
+                            tb_file,
+                            99,
+                            terabox_url="https://1024terabox.com/s/xyz",
+                            video_id="vid_fast",
+                        )
+                    )
+                self.assertTrue(ok)
+                mock_hls.assert_awaited_once()
+                self.assertEqual(
+                    mock_hls.call_args.kwargs["m3u8_url"],
+                    "https://example.workers.dev/720.m3u8",
+                )
+                fake_client.send_file.assert_awaited_once()
+                fake_state.db.save_cached_file.assert_not_awaited()
 
 
 if __name__ == "__main__":

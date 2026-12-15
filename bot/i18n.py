@@ -23,6 +23,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_send_ss": "📤 Send Payment Screenshot",
         "btn_cancel": "❌ Cancel",
         "btn_download": "⬇️ Download File",
+        "btn_fast_download": "⚡ Fast DL ({quality})",
         "btn_download_all": "⬇️ Download All ({count} files)",
         "btn_watch_miniapp": "▶️ Watch in Mini App",
         "btn_watch_low_miniapp": "▶️ Play {quality} in Mini App",
@@ -115,6 +116,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "queued": "⏳ <b>{title}</b>\n📄 <code>{name}</code>\nDoosre downloads complete hone ka wait ho raha hai.",
         "preparing_video": "🎬 <b>{title}</b>\n📄 <code>{name}</code>",
         "stage_download": "Downloading to Server...",
+        "stage_fast_download": "Fast Stream Downloading...",
         "stage_upload": "Uploading to Telegram...",
         "preview_card": (
             "🎬 <b>{name}</b>\n"
@@ -191,6 +193,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_send_ss": "📤 Send Payment Screenshot",
         "btn_cancel": "❌ Cancel",
         "btn_download": "⬇️ Download File",
+        "btn_fast_download": "⚡ Fast DL ({quality})",
         "btn_download_all": "⬇️ Download All ({count} files)",
         "btn_watch_miniapp": "▶️ Watch in Mini App",
         "btn_watch_low_miniapp": "▶️ Play {quality} in Mini App",
@@ -283,6 +286,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "queued": "⏳ <b>{title}</b>\n📄 <code>{name}</code>\nWaiting for a free download slot...",
         "preparing_video": "🎬 <b>{title}</b>\n📄 <code>{name}</code>",
         "stage_download": "Downloading to Server...",
+        "stage_fast_download": "Fast Stream Downloading...",
         "stage_upload": "Uploading to Telegram...",
         "preview_card": (
             "🎬 <b>{name}</b>\n"

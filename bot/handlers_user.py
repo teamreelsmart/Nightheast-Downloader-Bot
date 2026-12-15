@@ -25,7 +25,9 @@ from bot.bot_api import btn_cb, btn_url, btn_webapp
 from bot.database import BotSettings, UserRecord
 from bot.downloader import (
     DownloadError,
+    SlowDownloadError,
     download_file,
+    download_hls_video,
     download_thumbnail,
     fetch_bytes,
 )
@@ -533,6 +535,23 @@ async def _send_file_preview(
     if action_row:
         buttons.append(action_row)
     is_vid = tb_file.file_type == "video" or is_video_file(Path(tb_file.name), tb_file.file_type)
+    if (
+        not limit_reached
+        and tb_file.size <= max_bytes
+        and tb_file.size <= TELEGRAM_HARD_MAX_BYTES
+        and tb_file.fast_stream_url
+    ):
+        sorted_stream_qs = _sorted_stream_qualities(tb_file.fast_stream_url)
+        if sorted_stream_qs:
+            buttons.append(
+                [
+                    btn_cb(
+                        t(lang, "btn_fast_download", quality=sorted_stream_qs[-1]),
+                        f"dl:fast:{token}:{idx}",
+                        style="primary",
+                    )
+                ]
+            )
     if video_id and state.bot_username and is_vid:
         buttons.append(
             [btn_cb(t(lang, "btn_share_video"), f"shr:{video_id}", style="primary")]
@@ -815,6 +834,7 @@ async def _process_single_file(
     *,
     terabox_url: str = "",
     video_id: str = "",
+    prefer_fast_stream: bool = False,
 ) -> bool:
     """Send via instant Telegram cache if present; else download, upload & cache."""
     settings = await state.db.get_settings()
@@ -931,7 +951,8 @@ async def _process_single_file(
 
     # Refresh download URL on demand if this preview came from a cached saved entry
     dlink = tb_file.normal_dlink
-    if not dlink and terabox_url:
+    streams_map = tb_file.fast_stream_url
+    if (not dlink or (prefer_fast_stream and not streams_map)) and terabox_url:
         try:
             refreshed = await fetch_terabox_with_rotation(
                 state.db,
@@ -940,12 +961,18 @@ async def _process_single_file(
                 auto_rotate=settings.auto_rotate_keys,
             )
             matched = next((f for f in refreshed.files if f.name == tb_file.name), None)
-            if matched and matched.normal_dlink:
-                dlink = matched.normal_dlink
+            if matched:
+                if matched.normal_dlink:
+                    dlink = matched.normal_dlink
+                if matched.fast_stream_url:
+                    streams_map = matched.fast_stream_url
         except Exception as exc:
             logger.warning("On-demand dlink refresh failed for %s: %s", tb_file.name, exc)
 
-    if not dlink:
+    sorted_streams = sort_stream_qualities(streams_map)
+    best_stream = sorted_streams[-1] if sorted_streams else None
+
+    if not dlink and best_stream is None:
         await state.bot_api.edit_or_send(
             chat_id,
             "❌ <b>Download Link Expired</b>\nPlease send the TeraBox link again.",
@@ -963,11 +990,18 @@ async def _process_single_file(
     work_dir = state.config.download_dir / f"{user_id}_{uuid4().hex[:8]}"
     async with state.download_semaphore:
         try:
+            use_hls_only = bool(
+                (prefer_fast_stream and best_stream is not None)
+                or (not dlink and best_stream is not None)
+            )
             tracker = ProgressTracker(
                 bot_api=state.bot_api,
                 chat_id=chat_id,
                 message_id=status_msg_id,
-                stage_title=t(lang, "stage_download"),
+                stage_title=t(
+                    lang,
+                    "stage_fast_download" if use_hls_only else "stage_download",
+                ),
                 filename=tb_file.name,
             )
             await tracker.update(0, tb_file.size, force=True)
@@ -975,13 +1009,52 @@ async def _process_single_file(
             async def dl_cb(done: int, total: int) -> None:
                 await tracker.update(done, total)
 
-            file_path = await download_file(
-                url=dlink,
-                dest_dir=work_dir,
-                filename=tb_file.name,
-                expected_size=tb_file.size,
-                progress_cb=dl_cb,
-            )
+            used_fast_stream = False
+            if use_hls_only:
+                assert best_stream is not None
+                file_path = await download_hls_video(
+                    m3u8_url=best_stream[1],
+                    dest_dir=work_dir,
+                    filename=tb_file.name,
+                    expected_size=tb_file.size,
+                    progress_cb=dl_cb,
+                )
+                used_fast_stream = True
+            else:
+                try:
+                    min_bps = (
+                        200 * 1024
+                        if (best_stream is not None and tb_file.size > 15 * 1024 * 1024)
+                        else 0
+                    )
+                    file_path = await download_file(
+                        url=dlink,
+                        dest_dir=work_dir,
+                        filename=tb_file.name,
+                        expected_size=tb_file.size,
+                        progress_cb=dl_cb,
+                        min_speed_bps=min_bps,
+                        speed_grace_seconds=18.0,
+                    )
+                except (SlowDownloadError, DownloadError) as dl_exc:
+                    if best_stream is None:
+                        raise
+                    logger.warning(
+                        "Primary download slow/failed for %s (%s); switching to fast HLS (%s)",
+                        tb_file.name,
+                        dl_exc,
+                        best_stream[0],
+                    )
+                    tracker.reset_stage(t(lang, "stage_fast_download"))
+                    await tracker.update(0, tb_file.size, force=True)
+                    file_path = await download_hls_video(
+                        m3u8_url=best_stream[1],
+                        dest_dir=work_dir,
+                        filename=tb_file.name,
+                        expected_size=tb_file.size,
+                        progress_cb=dl_cb,
+                    )
+                    used_fast_stream = True
 
             actual_size = file_path.stat().st_size
             if actual_size > max_bytes or actual_size > TELEGRAM_HARD_MAX_BYTES:
@@ -1087,7 +1160,7 @@ async def _process_single_file(
                             backup_chat_id = target_chat
                     except Exception:
                         pass
-                if tg_file_id or backup_msg_id is not None:
+                if not used_fast_stream and (tg_file_id or backup_msg_id is not None):
                     try:
                         await state.db.save_cached_file(
                             terabox_url=terabox_url,
@@ -1918,7 +1991,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             await event.answer(t(lang, "already_downloading"), alert=True)
             return
 
-        if action == "one" and len(parts) == 4:
+        if action in ("one", "fast") and len(parts) == 4:
             idx = int(parts[3])
             if idx < 0 or idx >= len(batch.files):
                 await event.answer("Invalid file.", alert=True)
@@ -1939,7 +2012,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                 await event.answer()
                 return
 
-            await event.answer("Starting download...")
+            await event.answer("Starting fast download..." if action == "fast" else "Starting download...")
             status_msg_id = await state.bot_api.edit_or_send(
                 event.chat_id,
                 f"⏳ <b>Starting...</b>\n📄 <code>{escape(tb_file.name)}</code>",
@@ -1962,6 +2035,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                     video_id=state.db.make_video_id(batch.terabox_url, tb_file.name)
                     if batch.terabox_url
                     else "",
+                    prefer_fast_stream=(action == "fast"),
                 )
                 if ok:
                     await state.bot_api.delete_message(event.chat_id, status_msg_id)
