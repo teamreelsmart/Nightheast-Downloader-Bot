@@ -1,1 +1,1 @@
-"""TeraBox Telegram Downloader Bot package."""
+"""Nightheast Telegram Downloader Bot package."""

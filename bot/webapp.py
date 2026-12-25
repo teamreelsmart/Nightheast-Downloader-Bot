@@ -19,10 +19,10 @@ except ImportError:  # pragma: no cover
 from bot.downloader import fetch_bytes
 from bot.media import convert_image_to_jpeg_bytes
 from bot.progress import format_bytes
-from bot.terabox_api import (
-    TeraBoxApiError,
-    extract_terabox_url,
-    fetch_terabox_with_rotation,
+from bot.nightheast_api import (
+    NightheastApiError,
+    extract_nightheast_input,
+    fetch_nightheast_with_rotation,
     pick_lowest_quality_stream,
     sort_stream_qualities,
 )
@@ -93,7 +93,7 @@ def _render_miniapp_home_html(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>TeraBox Video Hub</title>
+  <title>Nightheast Video Hub</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   {monetag_tag}
   <style>
@@ -384,7 +384,7 @@ def _render_miniapp_home_html(
 <body>
   <div class="wrap">
     <div class="topbar">
-      <div class="brand">🎬 TeraBox Video Hub</div>
+      <div class="brand">🎬 Nightheast Video Hub</div>
       <span id="planPill" class="pill">STREAM</span>
     </div>
 
@@ -411,12 +411,15 @@ def _render_miniapp_home_html(
     <!-- TAB 2: LINK RESOLVER & PLAYER -->
     <div id="tabLink" class="tab-panel">
       <div class="card">
-        <h2>🔗 TeraBox Link Extractor &amp; Player</h2>
-        <p class="sub">Paste any TeraBox link below to inspect file details, stream in HD, or download in bot chat.</p>
+        <h2>🔗 Nightheast Link Extractor &amp; Player</h2>
+        <p class="sub">Paste any Nightheast video link (or UUID) and creator access code below to stream in HD or download in bot chat.</p>
       </div>
       <div class="input-row">
-        <input id="linkInput" type="url" placeholder="https://1024terabox.com/s/..." />
+        <input id="linkInput" type="text" placeholder="https://nightheast.com/video/UUID or UUID" />
         <button id="btnResolve" class="go-btn" type="button">Fetch</button>
+      </div>
+      <div class="input-row">
+        <input id="codeInput" type="text" placeholder="🔑 Access Code (optional if default is set)" />
       </div>
       <div id="linkStatus" class="status" style="display:none;"></div>
       <div id="linkResults" class="grid"></div>
@@ -534,7 +537,7 @@ def _render_miniapp_home_html(
         statusTarget.style.color = "#34d399";
         statusTarget.textContent = `🔗 Special link copied: ${{specialLink}}`;
       }}
-      const shareUrl = `https://t.me/share/url?url=${{encodeURIComponent(specialLink)}}&text=${{encodeURIComponent("🎬 Watch / Download: " + (title || "TeraBox Video"))}}`;
+      const shareUrl = `https://t.me/share/url?url=${{encodeURIComponent(specialLink)}}&text=${{encodeURIComponent("🎬 Watch / Download: " + (title || "Nightheast Video"))}}`;
       if (tg && tg.openTelegramLink) tg.openTelegramLink(shareUrl);
     }}
 
@@ -643,8 +646,8 @@ def _render_miniapp_home_html(
 
         if (!data.videos.length) {{
           libStatus.textContent = searchQuery
-            ? "No matching videos found. Try another search or paste a TeraBox link!"
-            : "No saved videos yet. Open the Paste Link tab or send a TeraBox link in the bot!";
+            ? "No matching videos found. Try another search or paste a Nightheast link!"
+            : "No saved videos yet. Open the Paste Link tab or send a Nightheast link in the bot!";
           libPager.style.display = "none";
           return;
         }}
@@ -677,20 +680,22 @@ def _render_miniapp_home_html(
 
     document.getElementById("btnResolve").onclick = async () => {{
       const linkInput = document.getElementById("linkInput");
+      const codeInput = document.getElementById("codeInput");
       const linkStatus = document.getElementById("linkStatus");
       const linkResults = document.getElementById("linkResults");
       const rawUrl = linkInput.value.trim();
+      const rawCode = codeInput ? codeInput.value.trim() : "";
       if (!rawUrl) return;
 
       linkStatus.style.display = "block";
       linkStatus.style.color = "#60a5fa";
-      linkStatus.textContent = "🔍 Extracting TeraBox link...";
+      linkStatus.textContent = "🔍 Extracting Nightheast video...";
       linkResults.innerHTML = "";
       try {{
         const res = await fetch("/miniapp/api/resolve-link", {{
           method: "POST",
           headers: {{ "Content-Type": "application/json" }},
-          body: JSON.stringify({{ url: rawUrl, initData }})
+          body: JSON.stringify({{ url: rawUrl, code: rawCode, initData }})
         }});
         const data = await res.json();
         if (!res.ok || !data.ok) {{
@@ -798,8 +803,13 @@ def _render_miniapp_home_html(
         const unlimited = (data.max_bonus_ads_per_day || 0) <= 0;
         const left = unlimited ? 999 : Math.max(0, data.max_bonus_ads_per_day - data.ads_watched_today);
         const leftLabel = unlimited ? "Unlimited" : `${{left}} left today`;
-        adDesc.textContent = `Watch an optional short ad for +${{data.bonus_per_ad}} extra download (${{leftLabel}}).`;
-        btnWatchAd.textContent = `🎬 Watch Ad (+${{data.bonus_per_ad}} Bonus)`;
+        if (data.free_daily_limit === 0) {{
+          adDesc.textContent = `Daily free limit is 0 — watch a short ad before every video watch & download (+${{data.bonus_per_ad}} credit per ad, ${{leftLabel}}).`;
+          btnWatchAd.textContent = `🎬 Watch Ad (+${{data.bonus_per_ad}} Download Credit)`;
+        }} else {{
+          adDesc.textContent = `Watch an optional short ad for +${{data.bonus_per_ad}} extra download (${{leftLabel}}).`;
+          btnWatchAd.textContent = `🎬 Watch Ad (+${{data.bonus_per_ad}} Bonus)`;
+        }}
         btnWatchAd.disabled = (!unlimited) && left <= 0;
       }} else {{
         adCard.style.display = "none";
@@ -919,12 +929,14 @@ def _render_player_html(
     js_bot_username = json.dumps(bot_username)
 
     needs_ad = bool(
-        record.is_limit_stream
+        (record.is_limit_stream or record.require_ad)
         and settings.ads_enabled
         and settings.monetag_zone_id
         and not record.ad_unlocked
     )
+    strict_ad_gate = bool(settings.free_daily_limit == 0 or record.require_ad)
     js_needs_ad = json.dumps(needs_ad)
+    js_strict_ad = json.dumps(strict_ad_gate)
     js_zone_id = json.dumps(settings.monetag_zone_id)
     js_monetag_format = json.dumps(settings.monetag_format)
     monetag_tag = _monetag_script_tag(settings.monetag_zone_id, settings.ads_enabled)
@@ -936,19 +948,31 @@ def _render_player_html(
         else ""
     )
 
-    if record.is_limit_stream:
+    if settings.free_daily_limit == 0 and (record.require_ad or record.is_limit_stream):
+        notice_html = (
+            "Daily free limit <b>0</b> set hai — har video dekhne se pehle ek short ad dekhna hoga. "
+            "Ad-free unlimited access ke liye bot me <b>💎 Premium</b> upgrade karein."
+        )
+        mode_badge = f"🔒 {safe_quality} AD STREAM"
+        ad_gate_title = "🔒 Watch Ad to Play Video"
+        ad_gate_desc = "Video play karne ke liye pehle ek chhota rewarded ad poora dekhein."
+    elif record.is_limit_stream:
         notice_html = (
             "Daily free download limit khatam hone ki wajah se ye lowest-quality stream "
             "Mini App me play ho rahi hai. Unlimited HD downloads ke liye bot me "
             "<b>💎 Premium</b> upgrade karein."
         )
         mode_badge = f"⚡ {safe_quality} FREE STREAM"
+        ad_gate_title = f"🔒 Unlock Free {safe_quality} Stream"
+        ad_gate_desc = "Daily limit complete hone ke baad video dekhne ke liye ek chhota rewarded ad dekhein."
     else:
         notice_html = (
             "Aap <b>HD Stream Preview</b> dekh rahe hain. Quality switch karein, "
             "speed badlein, ya <b>⛶ Full Size</b> me enjoy karein."
         )
         mode_badge = f"🎬 {safe_quality} STREAM"
+        ad_gate_title = f"🔒 Unlock {safe_quality} Stream"
+        ad_gate_desc = "Video play karne ke liye pehle ek chhota rewarded ad dekhein."
 
     duration_pill = (
         f'<span class="meta-pill">⏱ {safe_duration}</span>' if safe_duration else ""
@@ -1178,7 +1202,7 @@ def _render_player_html(
 <body>
   <div class="shell">
     <div class="topbar">
-      <div class="brand">🎬 TeraBox Player</div>
+      <div class="brand">🎬 Nightheast Player</div>
       <span id="modeBadge" class="badge">{mode_badge}</span>
     </div>
 
@@ -1188,8 +1212,8 @@ def _render_player_html(
           {track_html}
         </video>
         <div id="adGate" class="ad-gate">
-          <h3>🔒 Unlock Free {safe_quality} Stream</h3>
-          <p>Daily limit complete hone ke baad video dekhne ke liye ek chhota rewarded ad dekhein.</p>
+          <h3>{ad_gate_title}</h3>
+          <p>{ad_gate_desc}</p>
           <button id="btnUnlockAd" class="ad-btn" type="button">▶️ Watch Ad &amp; Play</button>
           <p id="adGateMsg" style="color:#60a5fa;font-size:12px;"></p>
         </div>
@@ -1275,6 +1299,7 @@ def _render_player_html(
     let currentQuality = {js_initial_quality};
     let currentUrl = {js_initial_url};
     let lockedByAd = {js_needs_ad};
+    const strictAdGate = {js_strict_ad};
     const monetagZoneId = {js_zone_id};
     const monetagFormat = {js_monetag_format};
     let hls = null;
@@ -1379,6 +1404,11 @@ def _render_player_html(
       btnUnlockAd.onclick = async () => {{
         const fn = monetagZoneId ? window["show_" + monetagZoneId] : null;
         if (typeof fn !== "function") {{
+          if (strictAdGate) {{
+            adGateMsg.style.color = "#f87171";
+            adGateMsg.textContent = "❌ Ad SDK load nahi hua — ad-blocker off karke page reload karein.";
+            return;
+          }}
           lockedByAd = false;
           adGate.style.display = "none";
           loadStream(currentUrl);
@@ -1386,6 +1416,7 @@ def _render_player_html(
           return;
         }}
         btnUnlockAd.disabled = true;
+        adGateMsg.style.color = "#60a5fa";
         adGateMsg.textContent = "⏳ Loading ad...";
         try {{
           if (monetagFormat === "pop") {{
@@ -1393,18 +1424,23 @@ def _render_player_html(
           }} else {{
             await fn();
           }}
-          await fetch("/miniapp/api/unlock-stream", {{
+          const unlockRes = await fetch("/miniapp/api/unlock-stream", {{
             method: "POST",
             headers: {{ "Content-Type": "application/json" }},
             body: JSON.stringify({{ token: streamToken, initData }})
           }});
+          if (!unlockRes.ok && strictAdGate) {{
+            btnUnlockAd.disabled = false;
+            adGateMsg.style.color = "#f87171";
+            adGateMsg.textContent = "❌ Unlock verify nahi ho paya — Telegram Mini App me open karke retry karein.";
+            return;
+          }}
           lockedByAd = false;
           adGate.style.display = "none";
           loadStream(currentUrl);
         }} catch (err) {{
-          // If Monetag format isn't activated yet or network failed, don't trap playback
           const msg = String(err && err.message ? err.message : err || "").toLowerCase();
-          if (msg.includes("not active") || msg.includes("failed") || msg.includes("network")) {{
+          if (!strictAdGate && (msg.includes("not active") || msg.includes("failed") || msg.includes("network"))) {{
             lockedByAd = false;
             adGate.style.display = "none";
             loadStream(currentUrl);
@@ -1582,7 +1618,7 @@ def _render_expired_html() -> str:
 <body>
   <div class="box">
     <h2>⏳ Stream Link Expired</h2>
-    <p>Bot me wapas jakar TeraBox link dubara bhejein.</p>
+    <p>Bot me wapas jakar Nightheast link dubara bhejein.</p>
     <button onclick="if (window.Telegram && window.Telegram.WebApp) window.Telegram.WebApp.close()">Back to Bot</button>
   </div>
   <script>
@@ -1851,7 +1887,7 @@ def _render_browse_html() -> str:
         totalPages = data.total_pages;
 
         if (!data.videos.length) {
-          statusEl.textContent = "Abhi koi video saved nahi hai. Bot me TeraBox link bhejein!";
+          statusEl.textContent = "Abhi koi video saved nahi hai. Bot me Nightheast link bhejein!";
           pagerEl.style.display = "none";
           return;
         }
@@ -1916,13 +1952,13 @@ class WebAppServer:
         host: str,
         port: int,
         bot_token: str = "",
-        xapiverse_api_url: str = "https://xapiverse.com/api/terabox",
+        nightheast_api_url: str = "https://api.apipanel.in/nightheast",
     ) -> None:
         self._db = db
         self._host = host
         self._port = port
         self._bot_token = bot_token
-        self._xapiverse_api_url = xapiverse_api_url
+        self._nightheast_api_url = nightheast_api_url
         self._runner: object | None = None
         self.bot_connected: bool = False
         self.bot_username: str = ""
@@ -2074,7 +2110,7 @@ class WebAppServer:
         )
 
     async def _handle_api_resolve_link(self, request: web.Request) -> web.Response:
-        """Resolve a TeraBox link directly from the Mini App Link Player tab."""
+        """Resolve a Nightheast link + access code directly from the Mini App Link Player tab."""
         try:
             body = await request.json()
         except Exception:
@@ -2087,11 +2123,21 @@ class WebAppServer:
                 status=401,
             )
 
+        settings = await self._db.get_settings()
         raw_url = str(body.get("url") or "").strip()
-        tb_url = extract_terabox_url(raw_url)
-        if not tb_url:
+        raw_code = str(body.get("code") or "").strip()
+        nh_url, access_code = extract_nightheast_input(
+            raw_url,
+            default_code=raw_code or settings.nightheast_access_code,
+        )
+        if not nh_url:
             return web.json_response(
-                {"ok": False, "error": "Valid TeraBox share link paste karein."},
+                {"ok": False, "error": "Valid Nightheast video link ya UUID paste karein."},
+                status=400,
+            )
+        if not access_code:
+            return web.json_response(
+                {"ok": False, "error": "Nightheast creator access code bhi enter karein."},
                 status=400,
             )
 
@@ -2101,16 +2147,16 @@ class WebAppServer:
             username=tg_user.get("username"),
             first_name=tg_user.get("first_name"),
         )
-        settings = await self._db.get_settings()
 
         try:
-            resp = await fetch_terabox_with_rotation(
+            resp = await fetch_nightheast_with_rotation(
                 self._db,
-                self._xapiverse_api_url,
-                tb_url,
+                self._nightheast_api_url,
+                nh_url,
+                access_code,
                 auto_rotate=settings.auto_rotate_keys,
             )
-        except TeraBoxApiError as exc:
+        except NightheastApiError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
         except Exception as exc:
             logger.warning("Mini App resolve-link failed: %s", exc)
@@ -2129,7 +2175,7 @@ class WebAppServer:
                 if raw_thumb:
                     thumb_jpg = await convert_image_to_jpeg_bytes(raw_thumb)
             saved = await self._db.save_video_entry(
-                terabox_url=tb_url,
+                terabox_url=nh_url,
                 file_index=idx,
                 name=item.name,
                 size=item.size,
@@ -2141,6 +2187,7 @@ class WebAppServer:
                 subtitle_url=item.subtitle_url,
                 submitted_by=user_id,
                 thumb_bytes=thumb_jpg,
+                access_code=access_code,
             )
             results.append(
                 {
@@ -2159,23 +2206,22 @@ class WebAppServer:
     async def _refresh_saved_streams(
         self, saved: Any, settings: BotSettings
     ) -> tuple[dict[str, str], str | None, str | None]:
-        """Fetch fresh stream links + thumbnail via xAPIverse API (with key rotation)."""
+        """Fetch fresh stream links + thumbnail via Nightheast API (with token rotation)."""
         streams = dict(saved.streams)
         thumbnail = saved.thumbnail
         subtitle_url = saved.subtitle_url
+        effective_code = saved.access_code or settings.nightheast_access_code
+        if not effective_code:
+            return streams, thumbnail, subtitle_url
         try:
-            resp = await fetch_terabox_with_rotation(
+            resp = await fetch_nightheast_with_rotation(
                 self._db,
-                self._xapiverse_api_url,
+                self._nightheast_api_url,
                 saved.terabox_url,
+                effective_code,
                 auto_rotate=settings.auto_rotate_keys,
             )
-            matched = next(
-                (f for f in resp.files if f.name == saved.name),
-                resp.files[saved.file_index]
-                if 0 <= saved.file_index < len(resp.files)
-                else (resp.files[0] if resp.files else None),
-            )
+            matched = resp.files[0] if resp.files else None
             if matched and matched.fast_stream_url:
                 streams = matched.fast_stream_url
                 thumbnail = matched.thumbnail or thumbnail
@@ -2236,7 +2282,9 @@ class WebAppServer:
 
         tg_user = self._extract_verified_user(body)
         user_id = 0
+        is_premium = False
         limit_reached = False
+        ad_mode_zero = settings.free_daily_limit == 0
         if tg_user and "id" in tg_user:
             user = await self._db.upsert_user(
                 int(tg_user["id"]),
@@ -2244,11 +2292,21 @@ class WebAppServer:
                 first_name=tg_user.get("first_name"),
             )
             user_id = user.user_id
+            is_premium = user.is_premium
             effective_limit = settings.free_daily_limit + max(0, user.bonus_downloads)
-            limit_reached = (not user.is_premium) and (user.daily_count >= effective_limit)
+            limit_reached = (not is_premium) and (user.daily_count >= effective_limit)
+        elif ad_mode_zero:
+            limit_reached = True
+
+        require_ad = bool(
+            (not is_premium)
+            and (ad_mode_zero or limit_reached)
+            and settings.ads_enabled
+            and settings.monetag_zone_id
+        )
 
         size_label = saved.size_formatted or format_bytes(saved.size)
-        if limit_reached:
+        if limit_reached and not ad_mode_zero:
             lowest = pick_lowest_quality_stream(streams)
             assert lowest is not None
             q_pick, u_pick = lowest
@@ -2270,6 +2328,7 @@ class WebAppServer:
             is_limit_stream=limit_reached,
             thumbnail=thumbnail,
             video_id=saved.id,
+            require_ad=require_ad,
         )
         return web.json_response(
             {"ok": True, "player_url": f"/miniapp/player?token={token}"}
@@ -2338,6 +2397,7 @@ class WebAppServer:
             "ok": True,
             "is_premium": user.is_premium,
             "daily_count": user.daily_count,
+            "free_daily_limit": settings.free_daily_limit,
             "bonus_downloads": user.bonus_downloads,
             "effective_limit": settings.free_daily_limit + user.bonus_downloads,
             "ads_watched_today": user.ads_watched_today,

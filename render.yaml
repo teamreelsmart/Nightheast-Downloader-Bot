@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: terabox-telegram-bot
+    name: nightheast-downloader-bot
     runtime: docker
     plan: free
     healthCheckPath: /health
@@ -16,10 +16,14 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: MONGODB_DB_NAME
-        value: terabox_bot
+        value: nightheast_bot
       - key: PUBLIC_BASE_URL
         sync: false
       - key: PORT
         value: "8000"
-      - key: XAPIVERSE_API_URL
-        value: https://xapiverse.com/api/terabox
+      - key: NIGHTHEAST_API_URL
+        value: https://api.apipanel.in/nightheast
+      - key: DEFAULT_NIGHTHEAST_API_TOKEN
+        sync: false
+      - key: NIGHTHEAST_ACCESS_CODE
+        sync: false

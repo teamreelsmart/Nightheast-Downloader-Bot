@@ -1,4 +1,4 @@
-"""Entrypoint for TeraBox Bot (Telethon MTProto + Bot API 9.4 + MongoDB + Mini App)."""
+"""Entrypoint for Nightheast Bot (Telethon MTProto + Bot API 9.4 + MongoDB + Mini App)."""
 
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ async def run_bot() -> None:
         stream=sys.stdout,
         force=True,
     )
-    logger = logging.getLogger("terabox_bot")
+    logger = logging.getLogger("nightheast_bot")
 
     config = load_config()
     _cleanup_stale_downloads(config.download_dir)
@@ -164,6 +164,7 @@ async def run_bot() -> None:
         default_force_join=config.force_join_channels,
         default_monetag_zone_id=config.monetag_zone_id,
         default_log_channel_id=config.log_channel_id,
+        default_nightheast_access_code=config.nightheast_access_code,
     )
     logger.info("MongoDB connected.")
 
@@ -175,17 +176,17 @@ async def run_bot() -> None:
         host=config.host,
         port=config.port,
         bot_token=config.bot_token,
-        xapiverse_api_url=config.xapiverse_api_url,
+        nightheast_api_url=config.nightheast_api_url,
     )
     await webapp.start()
 
     try:
         existing_keys = await db.list_api_keys()
-        if not existing_keys and config.default_xapiverse_key:
+        if not existing_keys and config.default_nightheast_token:
             await db.add_api_key(
-                config.default_xapiverse_key, label="Default Key", activate=True
+                config.default_nightheast_token, label="Default Token", activate=True
             )
-            logger.info("Imported DEFAULT_XAPIVERSE_KEY from environment.")
+            logger.info("Imported DEFAULT_NIGHTHEAST_API_TOKEN from environment.")
 
         await _run_telethon_loop(config, db, bot_api, webapp, logger)
     finally:

@@ -44,11 +44,11 @@ from bot.media import (
 from bot.progress import ProgressTracker, format_bytes
 from bot.qr_payment import generate_upi_qr_png
 from bot.state import AppState, PendingBatch, UserPrompt
-from bot.terabox_api import (
-    TeraBoxApiError,
-    TeraBoxFile,
-    extract_terabox_url,
-    fetch_terabox_with_rotation,
+from bot.nightheast_api import (
+    NightheastApiError,
+    NightheastFile,
+    extract_nightheast_input,
+    fetch_nightheast_with_rotation,
     pick_lowest_quality_stream,
     sort_stream_qualities,
 )
@@ -57,6 +57,16 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_HARD_MAX_BYTES = 2000 * 1024 * 1024  # 2000 MiB (~2 GB)
 FILES_PER_PAGE = 8
+
+
+def _requires_ad_for_watch(settings: BotSettings, user: UserRecord) -> bool:
+    """Return True when every video watch must be unlocked by an ad first."""
+    return bool(
+        (not user.is_premium)
+        and settings.free_daily_limit == 0
+        and settings.ads_enabled
+        and settings.monetag_zone_id
+    )
 
 
 def _plan_limits(settings: BotSettings, user: UserRecord) -> tuple[int | None, int]:
@@ -123,10 +133,13 @@ def _build_home_view(
     daily_limit, max_bytes = _plan_limits(settings, user)
     if user.is_premium:
         plan_line = t(lang, "plan_premium_line")
+    elif settings.free_daily_limit == 0:
+        credits_left = max(0, (daily_limit or 0) - user.daily_count)
+        plan_line = t(lang, "plan_ad_required_line", credits=credits_left)
     else:
         plan_line = t(lang, "plan_free_line", used=user.daily_count, limit=daily_limit)
 
-    header = f"⚡ <b>{small_caps('TeraBox Downloader Bot')}</b>"
+    header = f"⚡ <b>{small_caps('Nightheast Downloader Bot')}</b>"
     body = (
         settings.welcome_text.strip()
         if settings.welcome_text.strip()
@@ -275,63 +288,64 @@ async def _build_limit_reached_response(
     state: AppState,
     settings: BotSettings,
     user: UserRecord,
-    tb_file: TeraBoxFile,
+    tb_file: NightheastFile,
+    *,
+    refresh_cb: str = "",
 ) -> tuple[str, list[list[dict[str, Any]]]]:
-    """Build daily-limit-ended card with lowest quality Mini App stream option."""
+    """Build daily-limit-ended / ad-required card with Mini App stream & ad unlock options."""
     lang = user.language
     lowest = pick_lowest_quality_stream(tb_file.fast_stream_url)
     buttons: list[list[dict[str, Any]]] = []
+    ads_active = bool(settings.ads_enabled and settings.monetag_zone_id)
+    base_url = state.config.public_base_url
+    ad_mode_zero = settings.free_daily_limit == 0
 
     stream_note = ""
     if lowest is not None:
         quality, stream_url = lowest
-        base_url = state.config.public_base_url
         if base_url.startswith("https://"):
             token = await state.db.create_stream_token(
                 user_id=user.user_id,
                 title=tb_file.name,
                 quality=quality,
                 stream_url=stream_url,
-                streams={quality: stream_url},
+                streams=tb_file.fast_stream_url if ad_mode_zero else {quality: stream_url},
                 subtitle_url=tb_file.subtitle_url,
                 size_label=tb_file.size_formatted or format_bytes(tb_file.size),
                 duration=tb_file.duration,
                 is_limit_stream=True,
                 thumbnail=tb_file.thumbnail,
+                require_ad=(ad_mode_zero and ads_active),
             )
             player_url = f"{base_url}/miniapp/player?token={token}"
-            btn_key = (
-                "btn_watch_ad_low_miniapp"
-                if (settings.ads_enabled and settings.monetag_zone_id)
-                else "btn_watch_low_miniapp"
-            )
-            buttons.append(
-                [
-                    btn_webapp(
-                        t(lang, btn_key, quality=quality),
-                        player_url,
-                        style="primary",
-                    )
-                ]
-            )
-            stream_note = t(lang, "limit_stream_note", quality=escape(quality))
+            if ad_mode_zero and ads_active:
+                btn_label = t(lang, "btn_watch_ad_play")
+                stream_note = t(lang, "ad_required_stream_note")
+            elif ads_active:
+                btn_label = t(lang, "btn_watch_ad_low_miniapp", quality=quality)
+                stream_note = t(lang, "limit_stream_note", quality=escape(quality))
+            else:
+                btn_label = t(lang, "btn_watch_low_miniapp", quality=quality)
+                stream_note = t(lang, "limit_stream_note", quality=escape(quality))
+            buttons.append([btn_webapp(btn_label, player_url, style="primary")])
         else:
             stream_note = t(lang, "limit_no_https", quality=escape(quality))
 
-    if (
-        state.config.public_base_url.startswith("https://")
-        and settings.ads_enabled
-        and settings.monetag_zone_id
-    ):
-        buttons.append(
-            [
-                btn_webapp(
-                    t(lang, "btn_earn_bonus"),
-                    f"{state.config.public_base_url}/miniapp",
-                    style="primary",
-                )
-            ]
-        )
+    if base_url.startswith("https://") and ads_active:
+        ad_row = [
+            btn_webapp(
+                t(lang, "btn_watch_ad_download", bonus=max(1, settings.bonus_per_ad))
+                if ad_mode_zero
+                else t(lang, "btn_earn_bonus"),
+                f"{base_url}/miniapp?tab=account&need=1",
+                style="primary",
+            )
+        ]
+        if refresh_cb:
+            ad_row.append(
+                btn_cb(t(lang, "btn_refresh_preview"), refresh_cb, style="success")
+            )
+        buttons.append(ad_row)
 
     buttons.append(
         [
@@ -343,16 +357,27 @@ async def _build_limit_reached_response(
         ]
     )
 
-    text = t(
-        lang,
-        "limit_reached_msg",
-        title=small_caps("Daily Download Limit Reached"),
-        limit=settings.free_daily_limit,
-        name=escape(tb_file.name),
-        stream_note=stream_note,
-        price=settings.premium_price_inr,
-        days=settings.premium_days,
-    )
+    if ad_mode_zero:
+        text = t(
+            lang,
+            "ad_required_msg",
+            title=small_caps("Watch Ad to Unlock"),
+            name=escape(tb_file.name),
+            stream_note=stream_note,
+            price=settings.premium_price_inr,
+            days=settings.premium_days,
+        )
+    else:
+        text = t(
+            lang,
+            "limit_reached_msg",
+            title=small_caps("Daily Download Limit Reached"),
+            limit=settings.free_daily_limit,
+            name=escape(tb_file.name),
+            stream_note=stream_note,
+            price=settings.premium_price_inr,
+            days=settings.premium_days,
+        )
     return text, buttons
 
 
@@ -370,7 +395,7 @@ async def _archive_video_to_channel(
     log_channel_id: str,
     video_id: str,
     terabox_url: str,
-    tb_file: TeraBoxFile,
+    tb_file: NightheastFile,
     submitted_by: int,
     thumb_jpg: bytes | None = None,
 ) -> None:
@@ -414,7 +439,7 @@ async def _send_file_preview(
     settings: BotSettings,
     token: str,
     idx: int,
-    tb_file: TeraBoxFile,
+    tb_file: NightheastFile,
     *,
     terabox_url: str = "",
     replace_message_id: int | None = None,
@@ -427,10 +452,18 @@ async def _send_file_preview(
     size_str = tb_file.size_formatted or format_bytes(tb_file.size)
     stream_qualities = _sorted_stream_qualities(tb_file.fast_stream_url)
     qualities_str = ", ".join(stream_qualities) if stream_qualities else "N/A"
+    ads_active = bool(settings.ads_enabled and settings.monetag_zone_id)
+    ad_mode_zero = settings.free_daily_limit == 0
+    watch_needs_ad = _requires_ad_for_watch(settings, user)
 
     limit_reached = daily_limit is not None and user.daily_count >= daily_limit
     if user.is_premium:
         quota_status = "💎 Unlimited"
+    elif ad_mode_zero and limit_reached:
+        quota_status = t(lang, "ad_required_badge")
+    elif ad_mode_zero:
+        left = max(0, (daily_limit or 0) - user.daily_count)
+        quota_status = f"🎬 Ad Mode ({left} DL credit left)"
     elif limit_reached:
         quota_status = t(
             lang, "limit_reached_badge", used=user.daily_count, limit=daily_limit
@@ -452,15 +485,32 @@ async def _send_file_preview(
 
     buttons: list[list[dict[str, Any]]] = []
     action_row: list[dict[str, Any]] = []
+    base_url = state.config.public_base_url
 
     if limit_reached:
-        action_row.append(
-            btn_cb(
-                t(lang, "btn_upgrade", price=settings.premium_price_inr),
-                "prem:view",
-                style="success",
+        if ad_mode_zero and ads_active and base_url.startswith("https://"):
+            buttons.append(
+                [
+                    btn_webapp(
+                        t(lang, "btn_watch_ad_download", bonus=max(1, settings.bonus_per_ad)),
+                        f"{base_url}/miniapp?tab=account&need=1",
+                        style="primary",
+                    ),
+                    btn_cb(
+                        t(lang, "btn_refresh_preview"),
+                        f"dl:preview:{token}:{idx}",
+                        style="success",
+                    ),
+                ]
             )
-        )
+        else:
+            action_row.append(
+                btn_cb(
+                    t(lang, "btn_upgrade", price=settings.premium_price_inr),
+                    "prem:view",
+                    style="success",
+                )
+            )
     elif tb_file.size > max_bytes or tb_file.size > TELEGRAM_HARD_MAX_BYTES:
         action_row.append(
             btn_cb(
@@ -474,36 +524,39 @@ async def _send_file_preview(
             btn_cb(t(lang, "btn_download"), f"dl:one:{token}:{idx}", style="success")
         )
 
-    base_url = state.config.public_base_url
     video_id = (
         state.db.make_video_id(terabox_url, tb_file.name) if terabox_url else ""
     )
     if base_url.startswith("https://") and tb_file.fast_stream_url:
-        if limit_reached:
+        if limit_reached or watch_needs_ad:
             lowest = pick_lowest_quality_stream(tb_file.fast_stream_url)
             if lowest:
                 q_low, u_low = lowest
+                sorted_qs = _sorted_stream_qualities(tb_file.fast_stream_url)
+                token_streams = tb_file.fast_stream_url if (watch_needs_ad and sorted_qs) else {q_low: u_low}
                 st_token = await state.db.create_stream_token(
                     user_id=user.user_id,
                     title=tb_file.name,
                     quality=q_low,
                     stream_url=u_low,
-                    streams={q_low: u_low},
+                    streams=token_streams,
                     subtitle_url=tb_file.subtitle_url,
                     size_label=size_str,
                     duration=tb_file.duration,
-                    is_limit_stream=True,
+                    is_limit_stream=limit_reached,
                     thumbnail=tb_file.thumbnail,
                     video_id=video_id,
+                    require_ad=watch_needs_ad or (limit_reached and ads_active),
                 )
-                stream_btn_key = (
-                    "btn_watch_ad_low_miniapp"
-                    if (settings.ads_enabled and settings.monetag_zone_id)
-                    else "btn_watch_low_miniapp"
-                )
+                if watch_needs_ad:
+                    label = t(lang, "btn_watch_ad_play")
+                elif ads_active:
+                    label = t(lang, "btn_watch_ad_low_miniapp", quality=q_low)
+                else:
+                    label = t(lang, "btn_watch_low_miniapp", quality=q_low)
                 action_row.append(
                     btn_webapp(
-                        t(lang, stream_btn_key, quality=q_low),
+                        label,
                         f"{base_url}/miniapp/player?token={st_token}",
                         style="primary",
                     )
@@ -523,6 +576,7 @@ async def _send_file_preview(
                 is_limit_stream=False,
                 thumbnail=tb_file.thumbnail,
                 video_id=video_id,
+                require_ad=False,
             )
             action_row.append(
                 btn_webapp(
@@ -534,6 +588,16 @@ async def _send_file_preview(
 
     if action_row:
         buttons.append(action_row)
+    if limit_reached and ad_mode_zero and ads_active and base_url.startswith("https://"):
+        buttons.append(
+            [
+                btn_cb(
+                    t(lang, "btn_upgrade", price=settings.premium_price_inr),
+                    "prem:view",
+                    style="success",
+                )
+            ]
+        )
     is_vid = tb_file.file_type == "video" or is_video_file(Path(tb_file.name), tb_file.file_type)
     if (
         not limit_reached
@@ -721,7 +785,7 @@ def _build_batch_view(
 def _build_upload_caption(
     settings: BotSettings,
     lang: str,
-    tb_file: TeraBoxFile,
+    tb_file: NightheastFile,
     size_bytes: int,
     bot_username: str,
 ) -> str:
@@ -747,7 +811,7 @@ async def _record_file_history(
     *,
     user_id: int,
     terabox_url: str,
-    tb_file: TeraBoxFile,
+    tb_file: NightheastFile,
     video_id: str,
     action: str,
 ) -> None:
@@ -829,11 +893,12 @@ async def _process_single_file(
     chat_id: int,
     reply_to_msg_id: int | None,
     user_id: int,
-    tb_file: TeraBoxFile,
+    tb_file: NightheastFile,
     status_msg_id: int,
     *,
     terabox_url: str = "",
     video_id: str = "",
+    access_code: str = "",
     prefer_fast_stream: bool = False,
 ) -> bool:
     """Send via instant Telegram cache if present; else download, upload & cache."""
@@ -952,15 +1017,21 @@ async def _process_single_file(
     # Refresh download URL on demand if this preview came from a cached saved entry
     dlink = tb_file.normal_dlink
     streams_map = tb_file.fast_stream_url
-    if (not dlink or (prefer_fast_stream and not streams_map)) and terabox_url:
+    effective_code = (
+        access_code
+        or tb_file.access_code
+        or settings.nightheast_access_code
+    )
+    if (not dlink or (prefer_fast_stream and not streams_map)) and terabox_url and effective_code:
         try:
-            refreshed = await fetch_terabox_with_rotation(
+            refreshed = await fetch_nightheast_with_rotation(
                 state.db,
-                state.config.xapiverse_api_url,
+                state.config.nightheast_api_url,
                 terabox_url,
+                effective_code,
                 auto_rotate=settings.auto_rotate_keys,
             )
-            matched = next((f for f in refreshed.files if f.name == tb_file.name), None)
+            matched = refreshed.files[0] if refreshed.files else None
             if matched:
                 if matched.normal_dlink:
                     dlink = matched.normal_dlink
@@ -975,7 +1046,7 @@ async def _process_single_file(
     if not dlink and best_stream is None:
         await state.bot_api.edit_or_send(
             chat_id,
-            "❌ <b>Download Link Expired</b>\nPlease send the TeraBox link again.",
+            "❌ <b>Download Link Expired</b>\nPlease send the Nightheast link again.",
             message_id=status_msg_id,
         )
         return False
@@ -1022,6 +1093,8 @@ async def _process_single_file(
                 used_fast_stream = True
             else:
                 try:
+                    # Nightheast download_url returns a non-resumable MPEG-TS (.ts) stream
+                    dl_filename = tb_file.download_filename or tb_file.name
                     min_bps = (
                         200 * 1024
                         if (best_stream is not None and tb_file.size > 15 * 1024 * 1024)
@@ -1030,11 +1103,13 @@ async def _process_single_file(
                     file_path = await download_file(
                         url=dlink,
                         dest_dir=work_dir,
-                        filename=tb_file.name,
+                        filename=dl_filename,
                         expected_size=tb_file.size,
                         progress_cb=dl_cb,
+                        connections=1,
                         min_speed_bps=min_bps,
                         speed_grace_seconds=18.0,
+                        allow_aria2=False,
                     )
                 except (SlowDownloadError, DownloadError) as dl_exc:
                     if best_stream is None:
@@ -1347,12 +1422,13 @@ async def _open_saved_video_in_bot(
         and (now - saved.stream_updated_at) <= timedelta(minutes=cache_mins)
     )
 
-    tb_file: TeraBoxFile | None = None
-    files_list: list[TeraBoxFile] = []
+    tb_file: NightheastFile | None = None
+    files_list: list[NightheastFile] = []
     matched_idx = 0
     status_msg_id = replace_message_id
+    effective_code = saved.access_code or settings.nightheast_access_code
 
-    if not cached_file and not streams_fresh:
+    if not cached_file and not streams_fresh and effective_code:
         active_key = await state.db.get_active_api_key()
         if active_key is not None:
             if status_msg_id is None:
@@ -1362,24 +1438,22 @@ async def _open_saved_video_in_bot(
                     reply_to_message_id=reply_to_message_id,
                 )
             try:
-                tb_resp = await fetch_terabox_with_rotation(
+                tb_resp = await fetch_nightheast_with_rotation(
                     state.db,
-                    state.config.xapiverse_api_url,
+                    state.config.nightheast_api_url,
                     saved.terabox_url,
+                    effective_code,
                     auto_rotate=settings.auto_rotate_keys,
                 )
                 if tb_resp.files:
                     files_list = tb_resp.files
-                    matched_idx = next(
-                        (i for i, f in enumerate(files_list) if f.name == saved.name),
-                        saved.file_index if 0 <= saved.file_index < len(files_list) else 0,
-                    )
-                    tb_file = files_list[matched_idx]
+                    matched_idx = 0
+                    tb_file = files_list[0]
             except Exception as exc:
                 logger.warning("Deep-link refresh failed for %s: %s", video_id, exc)
 
     if tb_file is None:
-        tb_file = TeraBoxFile(
+        tb_file = NightheastFile(
             name=saved.name,
             file_path=f"/{saved.name}",
             size=saved.size,
@@ -1391,6 +1465,8 @@ async def _open_saved_video_in_bot(
             fast_stream_url=dict(saved.streams),
             subtitle_url=saved.subtitle_url,
             thumbnail=saved.thumbnail,
+            folder="root",
+            access_code=effective_code,
         )
         files_list = [tb_file]
         matched_idx = 0
@@ -1401,6 +1477,7 @@ async def _open_saved_video_in_bot(
         user_id=user.user_id,
         files=files_list,
         terabox_url=saved.terabox_url,
+        access_code=effective_code,
     )
     pre_thumb = await state.db.get_saved_video_thumb(saved.id) if saved.has_thumb else None
     await _send_file_preview(
@@ -1653,7 +1730,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             await event.answer("Bot username unavailable.", alert=True)
             return
         saved = await state.db.get_saved_video(video_id)
-        title = saved.name if saved else "TeraBox Video"
+        title = saved.name if saved else "Nightheast Video"
         share_url = _video_telegram_share_url(special_link, title)
         card = t(
             lang,
@@ -2001,7 +2078,11 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             daily_limit, _ = _plan_limits(settings, user)
             if daily_limit is not None and user.daily_count >= daily_limit:
                 lim_text, lim_buttons = await _build_limit_reached_response(
-                    state, settings, user, tb_file
+                    state,
+                    settings,
+                    user,
+                    tb_file,
+                    refresh_cb=f"dl:preview:{token}:{idx}",
                 )
                 await state.bot_api.edit_or_send(
                     event.chat_id,
@@ -2035,6 +2116,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                     video_id=state.db.make_video_id(batch.terabox_url, tb_file.name)
                     if batch.terabox_url
                     else "",
+                    access_code=batch.access_code or tb_file.access_code,
                     prefer_fast_stream=(action == "fast"),
                 )
                 if ok:
@@ -2136,7 +2218,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                 state.active_user_tasks.discard(event.sender_id)
 
     @client.on(events.NewMessage(incoming=True))
-    async def handle_terabox_message(event: Any) -> None:
+    async def handle_nightheast_message(event: Any) -> None:
         if not event.is_private:
             return
         if event.sender_id in state.admin_prompts or event.sender_id in state.user_prompts:
@@ -2145,8 +2227,11 @@ def register_user_handlers(client: Any, state: AppState) -> None:
         if not text or text.startswith("/"):
             return
 
-        tb_url = extract_terabox_url(text)
-        if not tb_url:
+        settings = await state.db.get_settings()
+        nh_url, access_code = extract_nightheast_input(
+            text, default_code=settings.nightheast_access_code
+        )
+        if not nh_url:
             return
 
         sender = await event.get_sender()
@@ -2162,7 +2247,6 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             )
             return
 
-        settings = await state.db.get_settings()
         if settings.maintenance_mode and event.sender_id not in state.config.admin_ids:
             await state.bot_api.send_message(
                 event.chat_id, t(lang, "maintenance"), reply_to_message_id=event.id
@@ -2187,6 +2271,14 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             )
             return
 
+        if not access_code:
+            await state.bot_api.send_message(
+                event.chat_id,
+                t(lang, "access_code_missing"),
+                reply_to_message_id=event.id,
+            )
+            return
+
         active_key = await state.db.get_active_api_key()
         if active_key is None:
             await state.bot_api.send_message(
@@ -2203,13 +2295,14 @@ def register_user_handlers(client: Any, state: AppState) -> None:
             return
 
         try:
-            tb_resp = await fetch_terabox_with_rotation(
+            tb_resp = await fetch_nightheast_with_rotation(
                 state.db,
-                state.config.xapiverse_api_url,
-                tb_url,
+                state.config.nightheast_api_url,
+                nh_url,
+                access_code,
                 auto_rotate=settings.auto_rotate_keys,
             )
-        except TeraBoxApiError as exc:
+        except NightheastApiError as exc:
             await state.bot_api.edit_or_send(
                 event.chat_id,
                 f"❌ <b>API Error</b>\n<code>{escape(str(exc))}</code>",
@@ -2234,7 +2327,10 @@ def register_user_handlers(client: Any, state: AppState) -> None:
         state.prune_batches()
         token = uuid4().hex[:10]
         batch = PendingBatch(
-            user_id=event.sender_id, files=tb_resp.files, terabox_url=tb_url
+            user_id=event.sender_id,
+            files=tb_resp.files,
+            terabox_url=nh_url,
+            access_code=access_code,
         )
         state.pending_batches[token] = batch
 
@@ -2246,7 +2342,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                 if f_idx == 0:
                     first_thumb_jpg = thumb_jpg
                 saved_rec = await state.db.save_video_entry(
-                    terabox_url=tb_url,
+                    terabox_url=nh_url,
                     file_index=f_idx,
                     name=f_item.name,
                     size=f_item.size,
@@ -2258,6 +2354,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                     subtitle_url=f_item.subtitle_url,
                     submitted_by=event.sender_id,
                     thumb_bytes=thumb_jpg,
+                    access_code=access_code,
                 )
                 if settings.log_channel_id:
                     asyncio.create_task(
@@ -2265,7 +2362,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                             state,
                             settings.log_channel_id,
                             saved_rec.id,
-                            tb_url,
+                            nh_url,
                             f_item,
                             event.sender_id,
                             thumb_jpg=thumb_jpg,
@@ -2282,7 +2379,7 @@ def register_user_handlers(client: Any, state: AppState) -> None:
                 token,
                 0,
                 tb_resp.files[0],
-                terabox_url=tb_url,
+                terabox_url=nh_url,
                 replace_message_id=status_msg_id,
                 show_back_to_folder=False,
                 pre_fetched_thumb=first_thumb_jpg,

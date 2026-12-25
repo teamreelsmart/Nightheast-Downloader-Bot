@@ -28,6 +28,9 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_watch_miniapp": "▶️ Watch in Mini App",
         "btn_watch_low_miniapp": "▶️ Play {quality} in Mini App",
         "btn_watch_ad_low_miniapp": "▶️ Watch Ad & Play {quality}",
+        "btn_watch_ad_play": "▶️ Watch Ad & Play",
+        "btn_watch_ad_download": "🎬 Watch Ad & Download (+{bonus})",
+        "btn_refresh_preview": "🔄 Refresh",
         "btn_miniapp": "📱 Mini App",
         "btn_earn_bonus": "🎁 Earn +1 Download",
         "btn_upgrade": "💎 Upgrade (₹{price})",
@@ -36,11 +39,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_switch_lang": "🌐 Language: English",
         "btn_back_folder": "📁 Back to Folder",
         "welcome_default": (
-            "Koi bhi <b>TeraBox link</b> send karein — bot pehle file ki details "
+            "Koi bhi <b>Nightheast link</b> ya video UUID send karein — bot pehle video ki details "
             "aur thumbnail dikhayega, phir aap <b>Download</b> ya <b>Mini App Stream</b> choose kar sakte hain."
         ),
         "plan_premium_line": "💎 <b>ᴘʟᴀɴ:</b> Premium (Unlimited / day)",
         "plan_free_line": "🆓 <b>ᴘʟᴀɴ:</b> Free ({used}/{limit} used today)",
+        "plan_ad_required_line": "🆓 <b>ᴘʟᴀɴ:</b> Ad-Supported (Har video se pehle Ad | Credits: {credits})",
         "max_size_line": "📦 <b>ᴍᴀx ꜰɪʟᴇ ꜱɪᴢᴇ:</b> {size}",
         "banned": "🚫 Aapka account ban hai. Admin se contact karein.",
         "maintenance": "🛠 <b>Bot Maintenance Mode</b>\n\nAbhi update chal raha hai, thodi der baad try karein.",
@@ -64,11 +68,11 @@ _STRINGS: dict[str, dict[str, str]] = {
         "lang_switched": "✅ Language <b>Hinglish</b> par set ho gayi!",
         "help_title": "How to Use",
         "help_body": (
-            "1️⃣ Koi bhi <b>TeraBox link</b> paste karein (single file ya folder).\n"
-            "2️⃣ Bot aapko file ka <b>Thumbnail, Name, Size &amp; Qualities</b> dikhayega.\n"
-            "3️⃣ <b>Download File</b> dabakar server se Telegram par file paayein, ya <b>Mini App</b> me play karein.\n"
-            "4️⃣ Daily free limit khatam hone par <b>Mini App</b> me lowest quality stream dekh sakte hain.\n"
-            "5️⃣ Server se temporary files upload ke baad auto-delete ho jati hain."
+            "1️⃣ Koi bhi <b>Nightheast link</b> ya video UUID bhejein (e.g. <code>https://nightheast.com/video/UUID ACCESS_CODE</code>).\n"
+            "2️⃣ Agar admin ne default access code set kiya hai to sirf link bhej sakte hain.\n"
+            "3️⃣ Bot aapko video ka <b>Thumbnail, Title, Size &amp; Duration</b> dikhayega.\n"
+            "4️⃣ <b>Download File</b> dabakar MP4 file Telegram par paayein, ya <b>Mini App</b> me play karein.\n"
+            "5️⃣ Daily free limit 0 hone par har video watch &amp; download karne se pehle ek short ad dekhna hoga."
         ),
         "premium_already": (
             "✅ Aapka <b>Premium Plan</b> already active hai!\n"
@@ -78,7 +82,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "premium_offer": (
             "✨ <b>Benefits:</b>\n"
-            "• ♾ <b>Unlimited</b> daily TeraBox downloads\n"
+            "• ♾ <b>Unlimited</b> daily Nightheast downloads &amp; ad-free streaming\n"
             "• 📦 Up to <b>{max_size}</b> per file\n"
             "• ⚡ Priority fast server processing\n"
             "• 🎬 Full HD streamable video + thumbnail\n\n"
@@ -109,8 +113,15 @@ _STRINGS: dict[str, dict[str, str]] = {
             "<b>Aapka premium 10 se 15 minutes me activate ho jayega!</b> 💎"
         ),
         "fetching_link": "🔍 <b>{title}</b>",
-        "fetching_title": "Fetching TeraBox Link...",
-        "no_active_key": "⚠️ Abhi koi API key active nahi hai. Admin /admin me jakar API key ON karein.",
+        "fetching_title": "Fetching Nightheast Video...",
+        "access_code_missing": (
+            "🔑 <b>Access Code Required</b>\n\n"
+            "Nightheast video fetch karne ke liye link ke saath creator access code bhi bhejein:\n"
+            "<code>https://nightheast.com/video/VIDEO_ID ACCESS_CODE</code>\n"
+            "ya\n"
+            "<code>VIDEO_ID | ACCESS_CODE</code>"
+        ),
+        "no_active_key": "⚠️ Abhi koi API token active nahi hai. Admin /admin me jakar API token ON karein.",
         "no_files_found": "❌ Is link me koi downloadable file nahi mili.",
         "already_downloading": "⏳ Aapka ek download already chal raha hai. Complete hone ka wait karein.",
         "queued": "⏳ <b>{title}</b>\n📄 <code>{name}</code>\nDoosre downloads complete hone ka wait ho raha hai.",
@@ -128,6 +139,16 @@ _STRINGS: dict[str, dict[str, str]] = {
             "💠 <b>Your Status:</b> {quota_status}"
         ),
         "limit_reached_badge": "⚠️ Daily Free Limit Reached ({used}/{limit})",
+        "ad_required_badge": "🎬 Ad Required (Watch ad to unlock)",
+        "ad_required_msg": (
+            "🎬 <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Daily free limit <b>0</b> set hai — har video <b>watch</b> aur <b>download</b> karne se pehle ek short ad dekhna hoga.\n"
+            "📄 <b>Video:</b> <code>{name}</code>"
+            "{stream_note}\n\n"
+            "♾ Ad-free unlimited access ke liye <b>₹{price} / {days} Days</b> Premium lein!"
+        ),
+        "ad_required_stream_note": "\n\n▶️ Neeche button dabakar ad dekhein aur video Mini App me play karein, ya <b>Watch Ad &amp; Download</b> se credit earn karein.",
         "limit_reached_msg": (
             "⚠️ <b>{title}</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -157,7 +178,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_renew_now": "💎 Renew Now (₹{price})",
         "btn_clear_history": "🗑 Clear History",
         "history_title": "Watch & Download History",
-        "history_empty": "Abhi aapki koi watch ya download history nahi hai.\nKoi bhi TeraBox link bhejein ya Mini App me videos dekhein!",
+        "history_empty": "Abhi aapki koi watch ya download history nahi hai.\nKoi bhi Nightheast link bhejein ya Mini App me videos dekhein!",
         "history_cleared": "✅ Aapki history clear ho gayi hai.",
         "batch_credit_line": "💳 <b>Credits Available:</b> {credits} | <b>Selected:</b> {selected}/{total}",
         "batch_shortfall_note": "\n⚠️ <b>Credits Kam Hain:</b> Selected <b>{selected}</b> files ke liye <b>{shortfall}</b> aur credit(s) chahiye (~{ads_needed} ad).\n<i>Ads dekh kar credits earn karein ya neeche kam files select karein.</i>",
@@ -198,6 +219,9 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_watch_miniapp": "▶️ Watch in Mini App",
         "btn_watch_low_miniapp": "▶️ Play {quality} in Mini App",
         "btn_watch_ad_low_miniapp": "▶️ Watch Ad & Play {quality}",
+        "btn_watch_ad_play": "▶️ Watch Ad & Play",
+        "btn_watch_ad_download": "🎬 Watch Ad & Download (+{bonus})",
+        "btn_refresh_preview": "🔄 Refresh",
         "btn_miniapp": "📱 Mini App",
         "btn_earn_bonus": "🎁 Earn +1 Download",
         "btn_upgrade": "💎 Upgrade (₹{price})",
@@ -206,11 +230,12 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_switch_lang": "🌐 Language: Hinglish",
         "btn_back_folder": "📁 Back to Folder",
         "welcome_default": (
-            "Send any <b>TeraBox link</b> — the bot will show file details &amp; thumbnail first, "
+            "Send any <b>Nightheast link</b> or video UUID — the bot will show video details &amp; thumbnail first, "
             "then you can choose <b>Download</b> or <b>Mini App Stream</b>."
         ),
         "plan_premium_line": "💎 <b>ᴘʟᴀɴ:</b> Premium (Unlimited / day)",
         "plan_free_line": "🆓 <b>ᴘʟᴀɴ:</b> Free ({used}/{limit} used today)",
+        "plan_ad_required_line": "🆓 <b>ᴘʟᴀɴ:</b> Ad-Supported (Watch ad before every video | Credits: {credits})",
         "max_size_line": "📦 <b>ᴍᴀx ꜰɪʟᴇ ꜱɪᴢᴇ:</b> {size}",
         "banned": "🚫 Your account is banned. Please contact the admin.",
         "maintenance": "🛠 <b>Bot Maintenance Mode</b>\n\nThe bot is currently under maintenance. Please try again later.",
@@ -234,11 +259,11 @@ _STRINGS: dict[str, dict[str, str]] = {
         "lang_switched": "✅ Language switched to <b>English</b>!",
         "help_title": "How to Use",
         "help_body": (
-            "1️⃣ Paste any <b>TeraBox link</b> (single file or folder).\n"
-            "2️⃣ The bot will display the file <b>Thumbnail, Name, Size &amp; Qualities</b>.\n"
-            "3️⃣ Tap <b>Download File</b> to receive it on Telegram, or play it in the <b>Mini App</b>.\n"
-            "4️⃣ When your daily free limit ends, you can still stream the lowest quality in the <b>Mini App</b>.\n"
-            "5️⃣ Temporary server files are auto-deleted right after upload."
+            "1️⃣ Send any <b>Nightheast link</b> or video UUID (e.g. <code>https://nightheast.com/video/UUID ACCESS_CODE</code>).\n"
+            "2️⃣ If the admin has set a default access code, you can send just the link.\n"
+            "3️⃣ The bot displays the video <b>Thumbnail, Title, Size &amp; Duration</b>.\n"
+            "4️⃣ Tap <b>Download File</b> to receive the MP4 on Telegram, or play it in the <b>Mini App</b>.\n"
+            "5️⃣ When daily free limit is 0, you must watch a short ad before watching &amp; downloading every video."
         ),
         "premium_already": (
             "✅ Your <b>Premium Plan</b> is already active!\n"
@@ -248,7 +273,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         ),
         "premium_offer": (
             "✨ <b>Benefits:</b>\n"
-            "• ♾ <b>Unlimited</b> daily TeraBox downloads\n"
+            "• ♾ <b>Unlimited</b> daily Nightheast downloads &amp; ad-free streaming\n"
             "• 📦 Up to <b>{max_size}</b> per file\n"
             "• ⚡ Priority fast server processing\n"
             "• 🎬 Full HD streamable video + thumbnail\n\n"
@@ -279,8 +304,15 @@ _STRINGS: dict[str, dict[str, str]] = {
             "<b>Your Premium will be activated within 10 to 15 minutes!</b> 💎"
         ),
         "fetching_link": "🔍 <b>{title}</b>",
-        "fetching_title": "Fetching TeraBox Link...",
-        "no_active_key": "⚠️ No active API key is configured. Ask admin to turn one ON in /admin.",
+        "fetching_title": "Fetching Nightheast Video...",
+        "access_code_missing": (
+            "🔑 <b>Access Code Required</b>\n\n"
+            "Please include the Nightheast creator access code with the link:\n"
+            "<code>https://nightheast.com/video/VIDEO_ID ACCESS_CODE</code>\n"
+            "or\n"
+            "<code>VIDEO_ID | ACCESS_CODE</code>"
+        ),
+        "no_active_key": "⚠️ No active API token is configured. Ask admin to turn one ON in /admin.",
         "no_files_found": "❌ No downloadable files were found in this link.",
         "already_downloading": "⏳ You already have an active download in progress. Please wait.",
         "queued": "⏳ <b>{title}</b>\n📄 <code>{name}</code>\nWaiting for a free download slot...",
@@ -298,6 +330,16 @@ _STRINGS: dict[str, dict[str, str]] = {
             "💠 <b>Your Status:</b> {quota_status}"
         ),
         "limit_reached_badge": "⚠️ Daily Free Limit Reached ({used}/{limit})",
+        "ad_required_badge": "🎬 Ad Required (Watch ad to unlock)",
+        "ad_required_msg": (
+            "🎬 <b>{title}</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "Daily free limit is set to <b>0</b> — you must watch a short ad before every video <b>watch</b> and <b>download</b>.\n"
+            "📄 <b>Video:</b> <code>{name}</code>"
+            "{stream_note}\n\n"
+            "♾ Upgrade to <b>₹{price} / {days} Days</b> Premium for ad-free unlimited access!"
+        ),
+        "ad_required_stream_note": "\n\n▶️ Tap below to watch an ad &amp; play in the Mini App, or earn a credit with <b>Watch Ad &amp; Download</b>.",
         "limit_reached_msg": (
             "⚠️ <b>{title}</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
@@ -310,7 +352,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "limit_no_https": "\n\n🎬 Lowest quality stream (<b>{quality}</b>) is ready, but HTTPS <code>PUBLIC_BASE_URL</code> must be set on the server for Mini App playback.",
         "size_limit_exceeded": "⚠️ This file is <b>{file_size}</b>, which exceeds your plan limit of <b>{max_size}</b>.\n\nUpgrade to <b>💎 Premium (₹{price})</b> for files up to 2 GB!",
         "telegram_2gb_limit": "⚠️ This file is <b>{file_size}</b>, which exceeds Telegram's 2 GB upload limit.",
-        "link_expired": "This link has expired. Please send the TeraBox link again.",
+        "link_expired": "This link has expired. Please send the Nightheast link again.",
         "not_your_request": "This request does not belong to you.",
         "folder_title": "Folder / Multi-File Link",
         "folder_hint": "Choose a file to inspect details & download:",
@@ -327,7 +369,7 @@ _STRINGS: dict[str, dict[str, str]] = {
         "btn_renew_now": "💎 Renew Now (₹{price})",
         "btn_clear_history": "🗑 Clear History",
         "history_title": "Watch & Download History",
-        "history_empty": "You have no watch or download history yet.\nSend any TeraBox link or watch videos in the Mini App!",
+        "history_empty": "You have no watch or download history yet.\nSend any Nightheast link or watch videos in the Mini App!",
         "history_cleared": "✅ Your history has been cleared.",
         "batch_credit_line": "💳 <b>Credits Available:</b> {credits} | <b>Selected:</b> {selected}/{total}",
         "batch_shortfall_note": "\n⚠️ <b>Insufficient Credits:</b> Selected <b>{selected}</b> file(s) need <b>{shortfall}</b> more credit(s) (~{ads_needed} ad).\n<i>Watch ads to earn credits or deselect some files below.</i>",

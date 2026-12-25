@@ -43,16 +43,18 @@ Ye guide step-by-step batati hai ki aap is bot ko **Render** ya **Koyeb** par ka
    | `API_HASH` | `my.telegram.org` API Hash |
    | `ADMIN_IDS` | Aapki numeric Telegram User ID |
    | `MONGODB_URI` | MongoDB Atlas `mongodb+srv://...` URI |
-   | `MONGODB_DB_NAME` | `terabox_bot` |
-   | `XAPIVERSE_API_URL` | `https://xapiverse.com/api/terabox` |
-   | `DEFAULT_XAPIVERSE_KEY` | *(Optional)* Apni pehli xAPIverse key |
+   | `MONGODB_DB_NAME` | `nightheast_bot` |
+   | `NIGHTHEAST_API_URL` | `https://api.apipanel.in/nightheast` |
+   | `DEFAULT_NIGHTHEAST_API_TOKEN` | *(Optional)* Apna pehla Nightheast Bearer API token |
+   | `NIGHTHEAST_ACCESS_CODE` | *(Optional)* Default creator access code |
+   | `FREE_DAILY_LIMIT` | `0` *(har video watch & download se pehle ad compulsory)* ya `5` |
    | `PORT` | `8000` |
 5. **Create Web Service** par click karein aur build complete hone dein.
-6. Deploy hone ke baad Render aapko ek HTTPS URL dega (e.g. `https://terabox-bot-xyz.onrender.com`).
+6. Deploy hone ke baad Render aapko ek HTTPS URL dega (e.g. `https://nightheast-bot-xyz.onrender.com`).
 7. **Important (Mini App ke liye)**: Render ke **Environment** tab me ek naya variable add karein:
-   - `PUBLIC_BASE_URL` = `https://terabox-bot-xyz.onrender.com` *(trailing `/` ke bina)*
+   - `PUBLIC_BASE_URL` = `https://nightheast-bot-xyz.onrender.com` *(trailing `/` ke bina)*
    - Save karke redeploy hone dein.
-8. **Render Free Tier Keep-Alive Tip**: Render free web service 15 min inactivity par sleep hoti hai. Isse active rakhne ke liye https://uptimerobot.com par free HTTP monitor banayein jo har **5–10 minutes** par `https://terabox-bot-xyz.onrender.com/health` ko ping kare.
+8. **Render Free Tier Keep-Alive Tip**: Render free web service 15 min inactivity par sleep hoti hai. Isse active rakhne ke liye https://uptimerobot.com par free HTTP monitor banayein jo har **5–10 minutes** par `https://nightheast-bot-xyz.onrender.com/health` ko ping kare.
 
 ---
 
@@ -71,13 +73,15 @@ Ye guide step-by-step batati hai ki aap is bot ko **Render** ya **Koyeb** par ka
    - `API_HASH`
    - `ADMIN_IDS`
    - `MONGODB_URI`
-   - `MONGODB_DB_NAME` = `terabox_bot`
+   - `MONGODB_DB_NAME` = `nightheast_bot`
    - `PORT` = `8000`
-   - `XAPIVERSE_API_URL` = `https://xapiverse.com/api/terabox`
-   - `DEFAULT_XAPIVERSE_KEY` *(optional)*
+   - `NIGHTHEAST_API_URL` = `https://api.apipanel.in/nightheast`
+   - `DEFAULT_NIGHTHEAST_API_TOKEN` *(optional)*
+   - `NIGHTHEAST_ACCESS_CODE` *(optional)*
+   - `FREE_DAILY_LIMIT` = `0` *(optional: ad required before every watch & download)*
 7. **Deploy** par click karein.
-8. Deploy hone ke baad Koyeb ki public HTTPS URL copy karein (e.g., `https://terabox-bot-yourorg.koyeb.app`) aur Service **Environment Variables** me add karein:
-   - `PUBLIC_BASE_URL` = `https://terabox-bot-yourorg.koyeb.app`
+8. Deploy hone ke baad Koyeb ki public HTTPS URL copy karein (e.g., `https://nightheast-bot-yourorg.koyeb.app`) aur Service **Environment Variables** me add karein:
+   - `PUBLIC_BASE_URL` = `https://nightheast-bot-yourorg.koyeb.app`
    - Save & Redeploy karein.
 
 ---
@@ -85,13 +89,15 @@ Ye guide step-by-step batati hai ki aap is bot ko **Render** ya **Koyeb** par ka
 ## Step 3: Bot Launch Hone Ke Baad Admin Setup
 
 1. Telegram me apna bot open karein aur `/admin` bhejein.
-2. **🔑 API Keys** me jakar apni `xAPIverse-Key` add karein aur **🟢 ON** karein.
+2. **🔑 API Keys** me jakar apna Nightheast Bearer API token add karein aur **🟢 ON** karein.
 3. **⚙️ Customize Bot** me jakar set karein:
-   - **💳 Set UPI ID & Name** (₹50 QR code ke liye, e.g. `yourname@okicici | TeraBox Bot`)
+   - **💳 Set UPI ID & Name** (₹50 QR code ke liye, e.g. `yourname@okicici | Nightheast Bot`)
+   - **🔑 Access Code** (optional default creator access code)
+   - **📏 Daily & Size Limits** (`0 | 500 | 2000` set karne par har video watch & download se pehle ad compulsory hoga)
    - **📝 Edit File Caption** (har uploaded file ka global caption)
    - **⏳ Auto-Delete Timer** (agar chat se files auto-delete karni hon)
    - **📢 Force Join Channels** (agar required channel lagana ho — bot ko us channel me Admin zaroor banayein)
-4. Test karein `/start` aur ek TeraBox link bhejkar!
+4. Test karein `/start` aur ek Nightheast link (`https://nightheast.com/video/UUID ACCESS_CODE`) bhejkar!
 
 ---
 

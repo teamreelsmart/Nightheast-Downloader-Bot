@@ -9,14 +9,15 @@ import time
 from bot.bot_api import BotApiClient
 from bot.config import Config
 from bot.database import Database
-from bot.terabox_api import TeraBoxFile
+from bot.nightheast_api import NightheastFile
 
 
 @dataclass
 class PendingBatch:
     user_id: int
-    files: list[TeraBoxFile]
+    files: list[NightheastFile]
     terabox_url: str = ""
+    access_code: str = ""
     selected: set[int] = field(default_factory=set)
     created_at: float = field(default_factory=time.monotonic)
 

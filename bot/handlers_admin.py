@@ -66,8 +66,8 @@ async def _render_keys_view(
         text = (
             f"🔑 <b>{small_caps('API Keys Manager')} ({month_label})</b>\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "Abhi koi bhi <code>xAPIverse-Key</code> add nahi hai.\n\n"
-            "Neeche <b>➕ Add API Key</b> dabayein ya <code>/addkey &lt;key&gt; [label]</code> bhejein."
+            "Abhi koi bhi <code>Nightheast API Token</code> add nahi hai.\n\n"
+            "Neeche <b>➕ Add API Key</b> dabayein ya <code>/addkey &lt;token&gt; [label]</code> bhejein."
         )
         buttons = [
             [btn_cb("➕ Add API Key", "adm:addkey", style="success")],
@@ -177,6 +177,12 @@ def _render_settings_view(
     upi_str = settings.upi_id or "Not Set"
     maint_str = "🔴 ON" if settings.maintenance_mode else "🟢 OFF"
     new_usr_str = "🟢 ON" if settings.notify_new_users else "⚫ OFF"
+    free_limit_str = (
+        "0/day (Ads Required)"
+        if settings.free_daily_limit == 0
+        else f"{settings.free_daily_limit}/day"
+    )
+    access_code_str = settings.nightheast_access_code or "Not Set"
     ads_str = (
         f"🟢 ON (Zone: {settings.monetag_zone_id or 'Unset'} | {settings.monetag_format})"
         if settings.ads_enabled
@@ -188,8 +194,9 @@ def _render_settings_view(
         "━━━━━━━━━━━━━━━━━━━━\n"
         f"💳 <b>UPI ID:</b> <code>{escape(upi_str)}</code> ({escape(settings.upi_name)})\n"
         f"💎 <b>Premium Plan:</b> ₹{settings.premium_price_inr} / {settings.premium_days} days\n"
-        f"📏 <b>Free Limit:</b> {settings.free_daily_limit}/day | "
+        f"📏 <b>Free Limit:</b> {free_limit_str} | "
         f"Free Max: {settings.free_max_file_size_mb} MB | Prem Max: {settings.premium_max_file_size_mb} MB\n"
+        f"🔑 <b>Default Access Code:</b> <code>{escape(access_code_str)}</code>\n"
         f"📺 <b>Monetag Ads:</b> {escape(ads_str)}\n"
         f"⏱ <b>Stream Cache:</b> {settings.stream_cache_minutes} min "
         f"({'Always API' if settings.stream_cache_minutes == 0 else 'Smart Cache'})\n"
@@ -232,6 +239,7 @@ def _render_settings_view(
             ),
         ],
         [
+            btn_cb("🔑 Access Code", "adm:set_access_code", style="primary"),
             btn_cb(
                 f"🛠 Maintenance: {'ON' if settings.maintenance_mode else 'OFF'}",
                 "adm:toggle_maint",
@@ -479,7 +487,7 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
         if not raw_arg:
             await state.bot_api.send_message(
                 event.chat_id,
-                "Usage: <code>/addkey &lt;xapiverse_key&gt; [label]</code>",
+                "Usage: <code>/addkey &lt;nightheast_api_token&gt; [label]</code>",
                 reply_to_message_id=event.id,
             )
             raise events.StopPropagation
@@ -536,7 +544,7 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
         await state.bot_api.send_message(
             target_id,
             f"🎉 <b>{small_caps('Premium Activated!')}</b>\n\n"
-            f"Aapko <b>{validity}</b> ke liye Unlimited TeraBox downloads & 2 GB upload limit mil gayi hai! 💎",
+            f"Aapko <b>{validity}</b> ke liye Unlimited Nightheast downloads & 2 GB upload limit mil gayi hai! 💎",
         )
         raise events.StopPropagation
 
@@ -734,9 +742,9 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
             if "|" in text:
                 upi_id, upi_name = (p.strip() for p in text.split("|", maxsplit=1))
             else:
-                upi_id, upi_name = text.strip(), "TeraBox Premium"
+                upi_id, upi_name = text.strip(), "Nightheast Premium"
             settings = await state.db.update_settings(
-                upi_id=upi_id, upi_name=upi_name or "TeraBox Premium"
+                upi_id=upi_id, upi_name=upi_name or "Nightheast Premium"
             )
             s_text, s_buttons = _render_settings_view(settings)
             await state.bot_api.edit_or_send(
@@ -781,14 +789,39 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
                 )
                 raise events.StopPropagation
             settings = await state.db.update_settings(
-                free_daily_limit=max(1, int(parts[0])),
+                free_daily_limit=max(0, int(parts[0])),
                 free_max_file_size_mb=max(1, int(parts[1])),
                 premium_max_file_size_mb=min(2000, max(1, int(parts[2]))),
+            )
+            limit_note = (
+                " (Ad required before every video watch & download!)"
+                if settings.free_daily_limit == 0
+                else ""
             )
             s_text, s_buttons = _render_settings_view(settings)
             await state.bot_api.edit_or_send(
                 event.chat_id,
-                f"✅ Limits updated!\n\n{s_text}",
+                f"✅ Limits updated!{limit_note}\n\n{s_text}",
+                message_id=prompt.menu_msg_id,
+                buttons=s_buttons,
+            )
+            raise events.StopPropagation
+
+        if mode == "awaiting_access_code":
+            code = "" if text.lower() in ("none", "off", "clear") else text.strip()
+            if code and not code.isalnum():
+                await state.bot_api.edit_or_send(
+                    event.chat_id,
+                    "❌ Access code sirf letters aur digits (alphanumeric) hona chahiye.",
+                    message_id=prompt.menu_msg_id,
+                    buttons=[[btn_cb("⬅️ Back", "adm:settings")]],
+                )
+                raise events.StopPropagation
+            settings = await state.db.update_settings(nightheast_access_code=code)
+            s_text, s_buttons = _render_settings_view(settings)
+            await state.bot_api.edit_or_send(
+                event.chat_id,
+                f"✅ Default access code updated!\n\n{s_text}",
                 message_id=prompt.menu_msg_id,
                 buttons=s_buttons,
             )
@@ -951,8 +984,8 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
             state.admin_prompts[event.sender_id] = AdminPrompt("awaiting_api_key", msg_id)
             await state.bot_api.edit_or_send(
                 chat_id,
-                f"➕ <b>{small_caps('Add xAPIverse API Key')}</b>\n\n"
-                "Key send karein:\n<code>sk_xxxxxxxxx | Account 2</code>\nya sirf <code>sk_xxxxxxxxx</code>",
+                f"➕ <b>{small_caps('Add Nightheast API Token')}</b>\n\n"
+                "Bearer token send karein:\n<code>YOUR_TOKEN | Account 2</code>\nya sirf <code>YOUR_TOKEN</code>",
                 message_id=msg_id,
                 buttons=[[btn_cb("❌ Cancel", "adm:keys", style="danger")]],
             )
@@ -1082,7 +1115,7 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
                 chat_id,
                 "🎁 <b>Ad Reward Settings</b>\n\n"
                 "Format: <code>bonus_downloads_per_ad | max_ads_per_day</code>\n"
-                "Example: <code>1 | 5</code>",
+                "Example: <code>1 | 0</code> <i>(0 = Unlimited ads/day)</i>",
                 message_id=msg_id,
                 buttons=[[btn_cb("❌ Cancel", "adm:set_ads", style="danger")]],
             )
@@ -1217,7 +1250,21 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
                 chat_id,
                 "📏 <b>Download &amp; Size Limits</b>\n\n"
                 "Format: <code>daily_free_files | free_max_mb | premium_max_mb</code>\n"
-                "Example: <code>5 | 500 | 2000</code>",
+                "Example: <code>0 | 500 | 2000</code>\n"
+                "<i>(0 = har video watch &amp; download karne se pehle ad compulsory)</i>",
+                message_id=msg_id,
+                buttons=[[btn_cb("❌ Cancel", "adm:settings", style="danger")]],
+            )
+            await event.answer()
+            return
+
+        if data == "adm:set_access_code":
+            state.admin_prompts[event.sender_id] = AdminPrompt("awaiting_access_code", msg_id)
+            await state.bot_api.edit_or_send(
+                chat_id,
+                "🔑 <b>Default Nightheast Access Code</b>\n\n"
+                "Creator access code bhejein (letters &amp; digits). Set karne ke baad users sirf Nightheast link bhej sakte hain.\n"
+                "<i>Clear karne ke liye</i> <code>clear</code> <i>bhejein.</i>",
                 message_id=msg_id,
                 buttons=[[btn_cb("❌ Cancel", "adm:settings", style="danger")]],
             )
@@ -1360,7 +1407,7 @@ def register_admin_handlers(client: Any, state: AppState) -> None:
                 f"🎉 <b>{small_caps('Premium Activated!')}</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
                 f"Aapka <b>₹{req.amount_inr} / {req.days} Days</b> Premium verify hokar activate ho gaya hai! 💎\n\n"
-                "Ab aap <b>Unlimited TeraBox downloads</b> aur <b>2 GB</b> tak ki files enjoy kar sakte hain.",
+                "Ab aap <b>Unlimited Nightheast downloads</b> aur <b>2 GB</b> tak ki files enjoy kar sakte hain.",
             )
             status_badge = f"✅ <b>APPROVED</b> by <code>{event.sender_id}</code>"
             await event.answer("✅ User ko Premium mil gaya!")

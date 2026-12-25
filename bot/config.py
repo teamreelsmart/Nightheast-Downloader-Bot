@@ -41,8 +41,9 @@ class Config:
     mongodb_uri: str
     mongodb_db_name: str
     force_join_channels: tuple[str, ...]
-    xapiverse_api_url: str
-    default_xapiverse_key: str
+    nightheast_api_url: str
+    default_nightheast_token: str
+    nightheast_access_code: str
     free_daily_limit: int
     free_max_file_size_mb: int
     premium_max_file_size_mb: int
@@ -92,13 +93,18 @@ def load_config(env_file: str | Path | None = None) -> Config:
         api_hash=api_hash,
         admin_ids=_parse_int_set(os.getenv("ADMIN_IDS", "")),
         mongodb_uri=mongodb_uri,
-        mongodb_db_name=os.getenv("MONGODB_DB_NAME", "terabox_bot").strip() or "terabox_bot",
+        mongodb_db_name=os.getenv("MONGODB_DB_NAME", "nightheast_bot").strip() or "nightheast_bot",
         force_join_channels=_parse_channels(os.getenv("FORCE_JOIN_CHANNELS", "")),
-        xapiverse_api_url=os.getenv(
-            "XAPIVERSE_API_URL", "https://xapiverse.com/api/terabox"
-        ).strip(),
-        default_xapiverse_key=os.getenv("DEFAULT_XAPIVERSE_KEY", "").strip(),
-        free_daily_limit=max(1, int(os.getenv("FREE_DAILY_LIMIT", "5"))),
+        nightheast_api_url=os.getenv(
+            "NIGHTHEAST_API_URL", "https://api.apipanel.in/nightheast"
+        ).strip()
+        or "https://api.apipanel.in/nightheast",
+        default_nightheast_token=(
+            os.getenv("DEFAULT_NIGHTHEAST_API_TOKEN", "").strip()
+            or os.getenv("DEFAULT_XAPIVERSE_KEY", "").strip()
+        ),
+        nightheast_access_code=os.getenv("NIGHTHEAST_ACCESS_CODE", "").strip(),
+        free_daily_limit=max(0, int(os.getenv("FREE_DAILY_LIMIT", "5"))),
         free_max_file_size_mb=max(1, int(os.getenv("FREE_MAX_FILE_SIZE_MB", "500"))),
         premium_max_file_size_mb=min(
             2000, max(1, int(os.getenv("PREMIUM_MAX_FILE_SIZE_MB", "2000")))

@@ -56,7 +56,7 @@ class SlowDownloadError(DownloadError):
     """Raised when sustained download speed falls below `min_speed_bps`."""
 
 
-def sanitize_filename(name: str, fallback: str = "terabox_file") -> str:
+def sanitize_filename(name: str, fallback: str = "nightheast_file") -> str:
     """Strip unsafe path characters while preserving extension."""
     cleaned = Path(name).name.strip()
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", cleaned)
@@ -447,6 +447,7 @@ async def download_file(
     connections: int = DEFAULT_PARALLEL_CONNECTIONS,
     min_speed_bps: int = 0,
     speed_grace_seconds: float = 18.0,
+    allow_aria2: bool = True,
 ) -> Path:
     """Download a remote file using aria2c, parallel HTTP ranges, or single stream."""
     if aiohttp is None:
@@ -459,17 +460,19 @@ async def download_file(
     temp_path = dest_dir / temp_name
 
     try:
-        used_aria2 = await _download_with_aria2(
-            url=url,
-            dest_dir=dest_dir,
-            temp_name=temp_name,
-            expected_size=expected_size,
-            progress_cb=progress_cb,
-            timeout_seconds=timeout_seconds,
-            connections=connections,
-            min_speed_bps=min_speed_bps,
-            speed_grace_seconds=speed_grace_seconds,
-        )
+        used_aria2 = False
+        if allow_aria2:
+            used_aria2 = await _download_with_aria2(
+                url=url,
+                dest_dir=dest_dir,
+                temp_name=temp_name,
+                expected_size=expected_size,
+                progress_cb=progress_cb,
+                timeout_seconds=timeout_seconds,
+                connections=connections,
+                min_speed_bps=min_speed_bps,
+                speed_grace_seconds=speed_grace_seconds,
+            )
         if used_aria2:
             downloaded = temp_path.stat().st_size
             if downloaded <= 0:
@@ -482,8 +485,11 @@ async def download_file(
         async with aiohttp.ClientSession(
             timeout=timeout, headers=DEFAULT_HEADERS, connector=connector
         ) as session:
-            final_url, probed_total, supports_ranges = await _probe_url(session, url)
-            total_size = probed_total or expected_size
+            if connections > 1:
+                final_url, probed_total, supports_ranges = await _probe_url(session, url)
+                total_size = probed_total or expected_size
+            else:
+                final_url, total_size, supports_ranges = url, expected_size, False
 
             if (
                 supports_ranges
@@ -595,7 +601,7 @@ async def download_hls_video(
         raise RuntimeError("aiohttp is not installed.")
 
     dest_dir.mkdir(parents=True, exist_ok=True)
-    stem = Path(sanitize_filename(filename)).stem or "terabox_video"
+    stem = Path(sanitize_filename(filename)).stem or "nightheast_video"
     out_mp4 = dest_dir / f"{stem}.mp4"
     seg_dir = dest_dir / "_hls_segs"
     seg_dir.mkdir(parents=True, exist_ok=True)

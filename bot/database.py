@@ -71,6 +71,7 @@ class BotSettings:
     stream_cache_minutes: int = 60
     auto_rotate_keys: bool = True
     notify_new_users: bool = True
+    nightheast_access_code: str = ""
 
     @property
     def free_max_file_size_bytes(self) -> int:
@@ -127,6 +128,7 @@ class StreamTokenRecord:
     expires_at: datetime
     ad_unlocked: bool = False
     video_id: str = ""
+    require_ad: bool = False
 
 
 @dataclass
@@ -146,6 +148,7 @@ class SavedVideoRecord:
     stream_updated_at: datetime
     created_at: datetime
     has_thumb: bool = False
+    access_code: str = ""
 
 
 @dataclass
@@ -227,6 +230,7 @@ class Database:
         default_force_join: tuple[str, ...] = (),
         default_monetag_zone_id: str = "12472272",
         default_log_channel_id: str = "",
+        default_nightheast_access_code: str = "",
     ) -> None:
         self._client = AsyncMongoClient(self._uri)
         self._db = self._client[self._db_name]
@@ -245,7 +249,7 @@ class Database:
             {
                 "$setOnInsert": {
                     "upi_id": "",
-                    "upi_name": "TeraBox Premium",
+                    "upi_name": "Nightheast Premium",
                     "premium_price_inr": 50,
                     "premium_days": 30,
                     "free_daily_limit": default_free_daily_limit,
@@ -266,6 +270,7 @@ class Database:
                     "stream_cache_minutes": 60,
                     "auto_rotate_keys": True,
                     "notify_new_users": True,
+                    "nightheast_access_code": default_nightheast_access_code,
                 }
             },
             upsert=True,
@@ -302,10 +307,14 @@ class Database:
         doc = await self.db.settings.find_one({"_id": "bot_config"}) or {}
         return BotSettings(
             upi_id=str(doc.get("upi_id") or ""),
-            upi_name=str(doc.get("upi_name") or "TeraBox Premium"),
+            upi_name=str(doc.get("upi_name") or "Nightheast Premium"),
             premium_price_inr=int(doc.get("premium_price_inr") or 50),
             premium_days=int(doc.get("premium_days") or 30),
-            free_daily_limit=int(doc.get("free_daily_limit") or 5),
+            free_daily_limit=(
+                max(0, int(doc["free_daily_limit"]))
+                if doc.get("free_daily_limit") is not None
+                else 5
+            ),
             free_max_file_size_mb=int(doc.get("free_max_file_size_mb") or 500),
             premium_max_file_size_mb=int(doc.get("premium_max_file_size_mb") or 2000),
             force_join_channels=list(doc.get("force_join_channels") or []),
@@ -327,6 +336,7 @@ class Database:
             stream_cache_minutes=max(0, int(doc.get("stream_cache_minutes", 60))),
             auto_rotate_keys=bool(doc.get("auto_rotate_keys", True)),
             notify_new_users=bool(doc.get("notify_new_users", True)),
+            nightheast_access_code=str(doc.get("nightheast_access_code") or ""),
         )
 
     async def update_settings(self, **fields: Any) -> BotSettings:
@@ -747,6 +757,7 @@ class Database:
         is_limit_stream: bool = True,
         thumbnail: str | None = None,
         video_id: str = "",
+        require_ad: bool = False,
         ttl_hours: int = 6,
     ) -> str:
         token = uuid4().hex[:16]
@@ -765,6 +776,7 @@ class Database:
                 "is_limit_stream": is_limit_stream,
                 "thumbnail": thumbnail,
                 "ad_unlocked": False,
+                "require_ad": bool(require_ad),
                 "video_id": video_id,
                 "expires_at": _utc_now() + timedelta(hours=ttl_hours),
             }
@@ -801,6 +813,7 @@ class Database:
             expires_at=expires_at,
             ad_unlocked=bool(doc.get("ad_unlocked", False)),
             video_id=str(doc.get("video_id") or ""),
+            require_ad=bool(doc.get("require_ad", False)),
         )
 
     async def mark_stream_unlocked(self, token: str) -> bool:
@@ -945,6 +958,7 @@ class Database:
             stream_updated_at=_ensure_utc(doc.get("stream_updated_at")) or _utc_now(),
             created_at=_ensure_utc(doc.get("created_at")) or _utc_now(),
             has_thumb=bool(doc.get("has_thumb", False)),
+            access_code=str(doc.get("access_code") or ""),
         )
 
     async def save_video_entry(
@@ -962,6 +976,7 @@ class Database:
         subtitle_url: str | None,
         submitted_by: int,
         thumb_bytes: bytes | None = None,
+        access_code: str = "",
     ) -> SavedVideoRecord:
         video_id = self.make_video_id(terabox_url, name)
         now = _utc_now()
@@ -980,6 +995,8 @@ class Database:
             "stream_updated_at": now,
             "created_at": now,
         }
+        if access_code:
+            set_doc["access_code"] = access_code.strip()
         if thumb_bytes and len(thumb_bytes) <= 200_000:
             set_doc["thumb_b64"] = base64.b64encode(thumb_bytes).decode("ascii")
             set_doc["has_thumb"] = True

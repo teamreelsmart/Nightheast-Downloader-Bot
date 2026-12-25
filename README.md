@@ -1,28 +1,16 @@
-# TeraBox Telegram Downloader Bot
+# Nightheast Telegram Downloader Bot
 
-A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)** + **Bot API 9.4 (Coloured Inline Buttons & Mini App)** + **MongoDB (`pymongo` Async)** + **FFmpeg**.
+A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)** + **Bot API 9.4 (Coloured Inline Buttons & Mini App)** + **MongoDB (`pymongo` Async)** + **FFmpeg**, powered by the **Nightheast API** (`https://api.apipanel.in/nightheast`).
 
 ## Key Features
-- **Coloured Inline Buttons & Edit-First UX**: Uses Telegram Bot API 9.4 `style` (`primary`, `success`, `danger`) and edits existing messages instead of spamming chat.
-- **Bilingual UI (English & Hinglish)** + **My Profile**: Users can view their profile, quota, total downloads, and switch between **English** and **Hinglish** anytime from `👤 My Profile` or `/language`.
-- **Thumbnail & File Preview Before Download**: Sending a TeraBox link shows the thumbnail, file name, size, duration, and available stream qualities first, with `⬇️ Download File` and `▶️ Watch in Mini App` buttons.
-- **Upgraded Cinema Mini App Player, `/miniapp` Home & Watch More Feed**: Glassmorphic dark UI with `/miniapp` landing page, `/miniapp/browse` ("Watch More" latest-first catalog, 10 videos/page with thumbnail, size & quality), quality switcher pills, speed control, -10s/+10s seek, PiP, subtitle support, **📥 Download in Bot** deep-link, and **⛶ Full Size** mode.
-- **Auto-Save Links & Private Archive Channel**: Every submitted TeraBox video link & metadata is saved to MongoDB (`saved_videos`) for the Watch More feed and optionally backed up to a configured Private Channel (`LOG_CHANNEL_ID` or `/admin` → Archive Channel).
-- **Monetag TMA Ads Ready (`/admin` → Monetag Ads)**: Supports Monetag `libtl.com/sdk.js` (`data-zone="12472272"`) with live format switching (**Rewarded Interstitial**, **Rewarded Popup**, or **Hybrid** + In-App Interstitial), Telegram `initData` HMAC-SHA256 backend verification, bonus download credits (`+1` download/ad), ad-gated lowest-quality stream unlock, and live Zone ID / ON-OFF toggles from `/admin`.
-- **2 GB Uploads & Streamable Videos**: Downloads TeraBox files to ephemeral storage with live progress bars, prepares `+faststart` MP4 & JPEG thumbnails via `ffmpeg`/`ffprobe`, and always auto-deletes temporary server files.
-- **xAPIverse Multi-API-Key Manager + Auto-Rotate** (`/admin`): Add multiple `xAPIverse-Key` accounts, view monthly (`YYYY-MM`) request counts and `free_credits_remaining`, keep **1 key ON** at a time, and optionally **auto-rotate** to the next key when credits run out.
-- **Permanent Thumbnails & Auto-Refresh Streams**: Saves compressed JPEG thumbnails to MongoDB (`/miniapp/thumb/<id>`), caches streams via `/admin` **Stream Cache** (`0` = always API, `30`/`60`/`120` min smart cache), and auto-refreshes expired stream links mid-playback.
-- **Live Admin Customization (`/admin` → Customize Bot)**:
-  - Global **File Caption** (`{file_name}`, `{size}`, `{quality}`, `{duration}`, `{bot_username}`)
-  - **Telegram Chat Auto-Delete Timer** (`OFF`, `1m`, `5m`, `15m`, `30m`, `1h`, or custom seconds)
-  - **UPI ID & Payee Name**, **Premium Price & Days**, **Free/Premium Limits**, **Force-Join Channels**, **Welcome Text**, **Support URL**, **Maintenance Mode**
-  - **Broadcast** to all non-banned users
-- **Mini App Lowest-Quality Stream Player**: When a free user's daily download limit ends, serves a Telegram Mini App (`web_app`) button playing the lowest-quality `fast_stream_url` with `hls.js`.
-- **₹50 / 1 Month UPI QR Premium + Expiry Reminders**: Generates a `₹50` UPI QR PNG (`tn=<user_id>`) using pure-Python `segno`, collects payment screenshots with 1-tap **Approve / Reject** buttons, and automatically sends 48h expiry reminders & renewal alerts.
-- **Instant Telegram `file_id` Caching**: Already-uploaded files are cached in MongoDB (`cached_files`) so repeat downloads send in <1s without re-downloading or burning server bandwidth.
-- **Selective Batch Folder Downloads + Ad Credits**: Multi-file folders support `✅/⬜` file toggles; if free credits are short for selected files, users can deselect files or earn credits via Monetag ads and refresh live.
-- **Watch & Download History + Special Shareable Links**: `/history` and the Mini App **History** tab track personal watches/downloads, and every video has a special `?start=vid_<id>` link with 1-tap sharing.
-- **First-Time New User Admin Alerts**: Admins receive instant notifications when new users start the bot (with a live toggle in `/admin` → Customize Bot).
+- **Nightheast API Integration (`GET /extract`)**: Supports `https://nightheast.com/video/<UUID>`, `/v/<UUID>`, or bare UUID with creator access code (`<link> <code>` or a live default access code in `/admin`).
+- **Mandatory Ad-Gate Mode (`FREE_DAILY_LIMIT=0`)**: When daily free limit is set to `0` (via env or `/admin` → Daily & Size Limits), free users must watch a Monetag rewarded ad before **every** video watch and download. Premium users stay unlimited and ad-free.
+- **MPEG-TS (`.ts`) → Streamable MP4**: Downloads Nightheast `.ts` streams cleanly as a single non-resumable stream (with HLS fallback) and remuxes to `+faststart` MP4 without re-encoding via `ffmpeg -c copy`.
+- **Multi-API-Token Manager + Auto-Rotate** (`/admin`): Add multiple Nightheast Bearer API tokens, view monthly (`YYYY-MM`) request counts, keep **1 token ON** at a time, and auto-rotate on `401`/`402`/`429` token/quota errors (never on wrong access code `403`).
+- **Coloured Inline Buttons & Bilingual UI (English / Hinglish)**: Edit-first UX, user profile, quota view, and instant language switching.
+- **Upgraded Cinema Mini App Player & `/miniapp` Video Hub**: Latest-first saved video library, Paste Link + Access Code extractor tab, Watch/Download History tab, HLS player with speed/seek/PiP/fullscreen, and strict Monetag ad-gate support.
+- **₹50 / 1 Month UPI QR Premium + Expiry Reminders**: Pure-Python `segno` UPI QR generator, payment screenshot approval buttons, and automatic 48h expiry reminders.
+- **Instant Telegram `file_id` Caching, Archive Channel, Shareable Links & New User Alerts**: Repeat downloads send instantly from cache; every video supports `?start=vid_<id>` sharing and admin notifications.
 
 ## Project Structure
 ```text
@@ -31,8 +19,8 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
 │   ├── config.py            # Environment config loader
 │   ├── bot_api.py           # Bot API 9.4 HTTP client (coloured buttons, edit-first, sendPhoto)
 │   ├── database.py          # MongoDB (pymongo AsyncMongoClient) persistence
-│   ├── terabox_api.py       # xAPIverse API client + lowest-quality stream selector
-│   ├── downloader.py        # Async streaming file downloader
+│   ├── nightheast_api.py    # Nightheast API client, URL/code parser & token rotator
+│   ├── downloader.py        # Async downloader (single-stream non-resumable, parallel range, aria2c, HLS)
 │   ├── media.py             # FFmpeg / FFprobe metadata, +faststart MP4, JPEG thumbnails
 │   ├── progress.py          # Rate-limited progress bar updater
 │   ├── qr_payment.py        # Pure-Python segno UPI QR code generator
@@ -40,8 +28,8 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
 │   ├── force_join.py        # Channel membership verifier
 │   ├── fonts.py             # Unicode small-caps & safe caption renderer
 │   ├── state.py             # Runtime shared state
-│   ├── handlers_admin.py    # Admin panel, key manager, customization, approvals, broadcast
-│   └── handlers_user.py     # User commands, QR payment flow, download/upload pipeline
+│   ├── handlers_admin.py    # Admin panel, token manager, customization, approvals, broadcast
+│   └── handlers_user.py     # User commands, QR payment flow, ad-gate, download/upload pipeline
 ├── tests/test_core.py       # Unit tests
 ├── Dockerfile               # Docker build with Python 3.12 + ffmpeg
 ├── render.yaml              # Render Blueprint config
@@ -58,15 +46,17 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
 | `API_HASH` | Yes | Telegram API Hash from https://my.telegram.org |
 | `ADMIN_IDS` | Yes | Comma-separated numeric Telegram user IDs of admins |
 | `MONGODB_URI` | Yes | MongoDB connection URI (MongoDB Atlas `mongodb+srv://...`) |
-| `MONGODB_DB_NAME` | No | Database name (default: `terabox_bot`) |
+| `MONGODB_DB_NAME` | No | Database name (default: `nightheast_bot`) |
+| `NIGHTHEAST_API_URL` | No | Nightheast API base or `/extract` URL (default: `https://api.apipanel.in/nightheast`) |
+| `DEFAULT_NIGHTHEAST_API_TOKEN` | No | Optional initial Bearer API token imported on first startup |
+| `NIGHTHEAST_ACCESS_CODE` | No | Optional default Nightheast creator access code (also editable in `/admin`) |
 | `PUBLIC_BASE_URL` | For Mini App | Public HTTPS URL of your Render/Koyeb app (no trailing `/`) |
 | `MONETAG_ZONE_ID` | No | Default Monetag TMA SDK Zone ID (default: `12472272`) |
-| `PORT` | No | Web server port (default: `8000`) |
-| `FORCE_JOIN_CHANNELS` | No | Initial comma-separated `@channel` or `-100...` IDs |
-| `DEFAULT_XAPIVERSE_KEY` | No | Optional initial `xAPIverse-Key` imported on first startup |
-| `FREE_DAILY_LIMIT` | No | Default daily free file limit (default: `5`) |
+| `FREE_DAILY_LIMIT` | No | Default daily free file limit (`0` = watch ad before every video watch & download; default: `5`) |
 | `FREE_MAX_FILE_SIZE_MB` | No | Default free max file size in MB (default: `500`) |
 | `PREMIUM_MAX_FILE_SIZE_MB` | No | Default premium max file size in MB (default: `2000`) |
+| `PORT` | No | Web server port (default: `8000`) |
+| `FORCE_JOIN_CHANNELS` | No | Initial comma-separated `@channel` or `-100...` IDs |
 
 ## Commands
 ### User Commands
@@ -78,8 +68,8 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
 - `/cancel` — Cancel current prompt
 
 ### Admin Commands
-- `/admin` — Open interactive Admin Panel (Stats, API Keys, Live Customization, Broadcast)
-- `/addkey <key> [label]` — Add an `xAPIverse-Key`
+- `/admin` — Open interactive Admin Panel (Stats, API Tokens, Live Customization, Access Code, Monetag Ads, Broadcast)
+- `/addkey <token> [label]` — Add a Nightheast API Bearer token
 - `/addpremium <user_id> <days>` — Grant Premium (`0` = Lifetime)
 - `/delpremium <user_id>` — Revoke Premium
 - `/ban <user_id>` / `/unban <user_id>` — Ban or unban a user
@@ -98,6 +88,3 @@ A feature-rich Telegram bot built with **Telethon (MTProto up to 2 GB uploads)**
    python3 -m unittest discover -s tests -v
    .venv/bin/python main.py
    ```
-
-## Cloud Deployment (Render & Koyeb)
-See **[DEPLOY.md](./DEPLOY.md)** for the full step-by-step **MongoDB Atlas**, **Render**, and **Koyeb** deployment guide.
